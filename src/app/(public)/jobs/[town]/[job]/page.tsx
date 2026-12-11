@@ -1,0 +1,144 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { Gallery } from "@/components/gallery";
+import { JobCard } from "@/components/job-card";
+import { JobPinMap } from "@/components/job-pin-map";
+import { JsonLd } from "@/components/json-ld";
+import { canonicalBase } from "@/lib/http";
+import { getPublishedJob, getPublishedPin, relatedJobs } from "@/lib/jobs";
+import { localBusiness } from "@/lib/schema";
+import { ensureReady } from "@/lib/ready";
+import { getSettings } from "@/lib/settings";
+
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ town: string; job: string }>;
+}): Promise<Metadata> {
+  await ensureReady();
+  const { town, job: jobSlug } = await params;
+  const story = getPublishedJob(town, jobSlug, canonicalBase());
+  if (!story) return { title: "Job" };
+  return {
+    title: story.title,
+    description: story.excerpt,
+    alternates: { canonical: `/jobs/${story.townSlug}/${story.slug}` },
+    openGraph: { title: story.title, description: story.excerpt, url: story.href },
+  };
+}
+
+export default async function JobPage({ params }: { params: Promise<{ town: string; job: string }> }) {
+  await ensureReady();
+  const { town, job: jobSlug } = await params;
+  const base = canonicalBase();
+  const story = getPublishedJob(town, jobSlug, base);
+  if (!story) notFound();
+  const pin = getPublishedPin(town, jobSlug);
+  const settings = getSettings();
+  const related = relatedJobs(story.townSlug, story.id, base, 3);
+  const reviews = story.reviews.map((review) => ({
+    "@type": "Review",
+    author: { "@type": "Person", name: review.reviewerName },
+    reviewRating: { "@type": "Rating", ratingValue: String(review.rating), bestRating: "5" },
+    reviewBody: review.text,
+    publisher: { "@type": "Organization", name: review.source === "facebook" ? "Facebook" : "Google" },
+  }));
+
+  return (
+    <section className="section">
+      <JsonLd
+        data={{
+          "@context": "https://schema.org",
+          "@type": "Service",
+          name: story.title,
+          serviceType: story.serviceLabels[0] || "Exterior home service",
+          description: story.description,
+          provider: localBusiness(),
+          areaServed: {
+            "@type": "City",
+            name: story.town,
+            address: {
+              "@type": "PostalAddress",
+              addressLocality: story.town,
+              addressRegion: story.state,
+              postalCode: story.zip,
+              addressCountry: "US",
+            },
+          },
+          image: story.photos.map((photo) => photo.url),
+          review: reviews,
+        }}
+      />
+      <div className="wrap">
+        <p className="crumbs">
+          <a href="/jobs">Jobs</a>
+          <span>/</span>
+          <a href={`/jobs/${story.townSlug}`}>{story.town}</a>
+          <span>/</span>
+          <span>{story.title}</span>
+        </p>
+        <div className="story-layout">
+          <article className="story">
+            <div className="label-row">
+              {story.serviceLabels.map((label) => (
+                <span className="chip" key={label}>
+                  {label}
+                </span>
+              ))}
+            </div>
+            <h1>{story.title}</h1>
+            <p className="meta">
+              {story.locationLabel}
+              {story.completedLabel ? ` · ${story.completedLabel}` : ""}
+              {story.rating ? ` · ${story.rating} star review` : ""}
+            </p>
+            <Gallery photos={story.photos} />
+            <p style={{ fontSize: "1.05rem" }}>{story.description}</p>
+            {story.reviews.map((review) => (
+              <blockquote className="review" key={review.reviewerName + review.text.slice(0, 12)}>
+                <div className="stars">{"★".repeat(review.rating)}</div>
+                <p>{review.text}</p>
+                <div className="meta">
+                  {review.reviewerName} · {review.source === "facebook" ? "Facebook" : review.source === "google" ? "Google" : "Review"}
+                </div>
+                {review.ownerResponse ? (
+                  <div className="response">
+                    <strong>Response from Downspout</strong>
+                    <p>{review.ownerResponse}</p>
+                  </div>
+                ) : null}
+              </blockquote>
+            ))}
+          </article>
+          <aside>
+            {pin ? <JobPinMap lat={pin.lat} lng={pin.lng} maxZoom={settings.maxZoom} label={story.locationLabel} /> : (
+              <div className="side-card">
+                <strong>{story.locationLabel}</strong>
+                <p className="help">This story is published without a map pin.</p>
+              </div>
+            )}
+            <div className="side-card">
+              <strong>Want this at your place?</strong>
+              <p className="help">Tell us the town and the service. Estimates are free.</p>
+              <a className="cta" href={settings.ctaUrl}>
+                {settings.ctaLabel}
+              </a>
+            </div>
+          </aside>
+        </div>
+        {related.length ? (
+          <>
+            <h2 style={{ marginTop: "2.4rem" }}>More in {story.town}</h2>
+            <div className="card-grid">
+              {related.map((job) => (
+                <JobCard key={job.id} job={job} />
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </section>
+  );
+}

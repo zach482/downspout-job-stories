@@ -1,0 +1,930 @@
+import crypto from "crypto";
+import { getDb } from "./db";
+import { deleteStoredObject } from "./storage";
+import { getSettings } from "./settings";
+import { addressFingerprint, resolvePublicPin } from "./privacy";
+import { completedStatus, mapServiceLabels, primaryService, serviceSlug } from "./services";
+import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
+import { townByZip } from "./towns";
+import { customerSecrets, parseCoord, type HcpJob } from "./hcp";
+
+export type PhotoRole = "before" | "after" | "general";
+export type JobStatus = "draft" | "published" | "hidden";
+
+export type JobRow = {
+  id: string;
+  hcp_job_id: string | null;
+  address_fingerprint: string | null;
+  title: string;
+  description: string;
+  completed_at: string | null;
+  town: string;
+  town_slug: string;
+  neighborhood: string;
+  state: string;
+  zip: string;
+  exact_lat: number | null;
+  exact_lng: number | null;
+  pin_mode: "offset" | "town_center";
+  status: JobStatus;
+  is_showcase: number;
+  service_labels: string;
+  hcp_job_type: string | null;
+  hcp_tags: string;
+  slug: string;
+  curated: number;
+  source: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PhotoRow = {
+  id: string;
+  job_id: string;
+  storage_key: string;
+  is_cover: number;
+  role: PhotoRole;
+  sort_order: number;
+  hcp_attachment_id: string | null;
+  width: number | null;
+  height: number | null;
+  alt: string;
+  created_at: string;
+};
+
+export type ReviewRow = {
+  id: string;
+  job_id: string;
+  reviewer_name: string;
+  rating: number;
+  text: string;
+  owner_response: string;
+  source: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PublicPhoto = {
+  id: string;
+  url: string;
+  isCover: boolean;
+  role: PhotoRole;
+  sortOrder: number;
+  alt: string;
+  width: number | null;
+  height: number | null;
+};
+
+export type PublicReview = {
+  reviewerName: string;
+  rating: number;
+  text: string;
+  ownerResponse: string;
+  source: string;
+};
+
+export type PublicCard = {
+  id: string;
+  slug: string;
+  href: string;
+  title: string;
+  excerpt: string;
+  completedAt: string | null;
+  completedLabel: string;
+  town: string;
+  townSlug: string;
+  neighborhood: string;
+  state: string;
+  zip: string;
+  locationLabel: string;
+  serviceLabels: string[];
+  isShowcase: boolean;
+  coverUrl: string | null;
+  coverAlt: string;
+  rating: number | null;
+  reviewCount: number;
+};
+
+export type PublicJob = PublicCard & {
+  description: string;
+  photos: PublicPhoto[];
+  reviews: PublicReview[];
+};
+
+export type MapPin = {
+  id: string;
+  lat: number;
+  lng: number;
+  town: string;
+  townSlug: string;
+  locationLabel: string;
+  jobCount: number;
+  jobs: PublicCard[];
+};
+
+export type AdminPhoto = {
+  id: string;
+  url: string;
+  isCover: boolean;
+  role: PhotoRole;
+  sortOrder: number;
+  alt: string;
+  width: number | null;
+  height: number | null;
+};
+
+export type AdminReview = PublicReview & { id: string };
+
+export type AdminJob = {
+  id: string;
+  hcpJobId: string | null;
+  title: string;
+  description: string;
+  completedAt: string | null;
+  completedLabel: string;
+  town: string;
+  townSlug: string;
+  neighborhood: string;
+  state: string;
+  zip: string;
+  locationLabel: string;
+  pinMode: "offset" | "town_center";
+  hasCoordinates: boolean;
+  publicPin: { lat: number; lng: number } | null;
+  status: JobStatus;
+  isShowcase: boolean;
+  serviceLabels: string[];
+  hcpJobType: string | null;
+  hcpTags: string[];
+  slug: string;
+  curated: boolean;
+  source: string;
+  href: string;
+  photos: AdminPhoto[];
+  reviews: AdminReview[];
+};
+
+export class ValidationError extends Error {}
+
+export type MappedJob = {
+  hcpJobId: string;
+  title: string;
+  description: string;
+  completedAt: string | null;
+  town: string;
+  townSlug: string;
+  state: string;
+  zip: string;
+  exactLat: number | null;
+  exactLng: number | null;
+  fingerprint: string | null;
+  serviceLabels: string[];
+  hcpJobType: string | null;
+  hcpTags: string[];
+  completed: boolean;
+};
+
+function labelsOf(row: JobRow): string[] {
+  try {
+    const parsed = JSON.parse(row.service_labels) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function tagsOf(row: JobRow): string[] {
+  try {
+    const parsed = JSON.parse(row.hcp_tags) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function mapHcpJob(job: HcpJob): MappedJob | null {
+  if (!job?.id) return null;
+  const city = (job.address?.city || "").trim();
+  const town = city || "Rhode Island";
+  const state = normalizeState(job.address?.state);
+  const zip = normalizeZip(job.address?.zip);
+  const hcpJobType = job.job_fields?.job_type?.name?.trim() || null;
+  const hcpTags = (job.tags || []).map((tag) => tag.trim()).filter(Boolean);
+  const serviceLabels = mapServiceLabels(hcpJobType, hcpTags);
+  const primary = primaryService(serviceLabels);
+  const title = scrubText(`${primary} in ${town}`, customerSecrets(job)).slice(0, 140) || `${primary} in ${town}`;
+  const description = scrubText(job.description || "", customerSecrets(job)).slice(0, 5000);
+  const lat = parseCoord(job.address?.latitude ?? job.address?.lat ?? job.latitude);
+  const lng = parseCoord(job.address?.longitude ?? job.address?.lng ?? job.longitude);
+  const exactLat = lat != null && Math.abs(lat) <= 90 ? lat : null;
+  const exactLng = lng != null && Math.abs(lng) <= 180 ? lng : null;
+  return {
+    hcpJobId: job.id,
+    title,
+    description,
+    completedAt:
+      job.work_timestamps?.completed_at || job.schedule?.scheduled_end || job.updated_at || job.created_at || null,
+    town,
+    townSlug: slugify(town),
+    state,
+    zip,
+    exactLat,
+    exactLng,
+    fingerprint: addressFingerprint({
+      street: job.address?.street,
+      street2: job.address?.street_line_2,
+      city: town,
+      zip,
+    }),
+    serviceLabels,
+    hcpJobType,
+    hcpTags,
+    completed: completedStatus(job.work_status),
+  };
+}
+
+function completedLabel(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "America/New_York",
+  }).format(date);
+}
+
+function mediaUrl(base: string, id: string): string {
+  return `${base.replace(/\/$/, "")}/api/media/${id}`;
+}
+
+function loadPhotos(jobIds: string[]): Map<string, PhotoRow[]> {
+  const grouped = new Map<string, PhotoRow[]>();
+  if (!jobIds.length) return grouped;
+  const db = getDb();
+  const placeholders = jobIds.map(() => "?").join(",");
+  const rows = db
+    .prepare(`SELECT * FROM photos WHERE job_id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`)
+    .all(...jobIds) as PhotoRow[];
+  for (const row of rows) {
+    const list = grouped.get(row.job_id) || [];
+    list.push(row);
+    grouped.set(row.job_id, list);
+  }
+  return grouped;
+}
+
+function loadReviews(jobIds: string[]): Map<string, ReviewRow[]> {
+  const grouped = new Map<string, ReviewRow[]>();
+  if (!jobIds.length) return grouped;
+  const db = getDb();
+  const placeholders = jobIds.map(() => "?").join(",");
+  const rows = db
+    .prepare(`SELECT * FROM reviews WHERE job_id IN (${placeholders}) ORDER BY created_at ASC`)
+    .all(...jobIds) as ReviewRow[];
+  for (const row of rows) {
+    const list = grouped.get(row.job_id) || [];
+    list.push(row);
+    grouped.set(row.job_id, list);
+  }
+  return grouped;
+}
+
+function toReview(row: ReviewRow): PublicReview {
+  return {
+    reviewerName: row.reviewer_name,
+    rating: row.rating,
+    text: row.text,
+    ownerResponse: row.owner_response,
+    source: row.source,
+  };
+}
+
+function ratingOf(reviews: PublicReview[]): number | null {
+  if (!reviews.length) return null;
+  const avg = reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length;
+  return Math.round(avg * 10) / 10;
+}
+
+function coverOf(photos: PhotoRow[]): PhotoRow | null {
+  return photos.find((photo) => photo.is_cover) || photos[0] || null;
+}
+
+export function toPublicCard(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[], base: string): PublicCard {
+  const publicReviews = reviews.map(toReview);
+  const cover = coverOf(photos);
+  const serviceLabels = labelsOf(row);
+  return {
+    id: row.id,
+    slug: row.slug,
+    href: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
+    title: row.title,
+    excerpt: excerpt(row.description),
+    completedAt: row.completed_at,
+    completedLabel: completedLabel(row.completed_at),
+    town: row.town,
+    townSlug: row.town_slug,
+    neighborhood: row.neighborhood,
+    state: row.state,
+    zip: row.zip,
+    locationLabel: locationLabel(row),
+    serviceLabels,
+    isShowcase: row.is_showcase === 1,
+    coverUrl: cover ? mediaUrl(base, cover.id) : null,
+    coverAlt: cover?.alt || row.title,
+    rating: ratingOf(publicReviews),
+    reviewCount: publicReviews.length,
+  };
+}
+
+export function toPublicJob(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[], base: string): PublicJob {
+  const card = toPublicCard(row, photos, reviews, base);
+  return {
+    ...card,
+    description: row.description,
+    photos: photos.map((photo) => ({
+      id: photo.id,
+      url: mediaUrl(base, photo.id),
+      isCover: photo.is_cover === 1,
+      role: photo.role,
+      sortOrder: photo.sort_order,
+      alt: photo.alt,
+      width: photo.width,
+      height: photo.height,
+    })),
+    reviews: reviews.map(toReview),
+  };
+}
+
+function publishedRows(): JobRow[] {
+  return getDb()
+    .prepare(
+      `SELECT * FROM jobs WHERE status = 'published' ORDER BY is_showcase DESC, completed_at DESC, created_at DESC`,
+    )
+    .all() as JobRow[];
+}
+
+function matchesTown(row: JobRow, town: string | undefined): boolean {
+  if (!town) return true;
+  const needle = town.trim().toLowerCase();
+  return row.town_slug === slugify(needle) || row.town.toLowerCase() === needle || row.town_slug === needle;
+}
+
+function matchesService(row: JobRow, service: string | undefined): boolean {
+  if (!service) return true;
+  const want = serviceSlug(service);
+  return labelsOf(row).some((label) => serviceSlug(label) === want);
+}
+
+export function listPublicCards(options: {
+  base: string;
+  town?: string;
+  service?: string;
+  limit?: number;
+  showcaseOnly?: boolean;
+}): PublicCard[] {
+  const rows = publishedRows().filter((row) => {
+    if (options.showcaseOnly && !row.is_showcase) return false;
+    return matchesTown(row, options.town) && matchesService(row, options.service);
+  });
+  const limited = rows.slice(0, options.limit ?? rows.length);
+  const photoMap = loadPhotos(limited.map((row) => row.id));
+  const reviewMap = loadReviews(limited.map((row) => row.id));
+  return limited.map((row) => toPublicCard(row, photoMap.get(row.id) || [], reviewMap.get(row.id) || [], options.base));
+}
+
+export function listMapPins(options: { base: string; town?: string; service?: string }): {
+  pins: MapPin[];
+  towns: { slug: string; name: string }[];
+  services: { slug: string; label: string }[];
+  maxZoom: number;
+} {
+  const settings = getSettings();
+  const rows = publishedRows()
+    .filter((row) => matchesTown(row, options.town) && matchesService(row, options.service))
+    .slice(0, 2000);
+  const photoMap = loadPhotos(rows.map((row) => row.id));
+  const reviewMap = loadReviews(rows.map((row) => row.id));
+
+  const groups = new Map<string, JobRow[]>();
+  for (const row of rows) {
+    const key =
+      row.pin_mode === "town_center"
+        ? `town:${row.town_slug}:${row.address_fingerprint || row.id}`
+        : `offset:${row.address_fingerprint || `job:${row.id}`}`;
+    const list = groups.get(key) || [];
+    list.push(row);
+    groups.set(key, list);
+  }
+
+  const pins: MapPin[] = [];
+  for (const [key, group] of groups) {
+    const ordered = [...group].sort((a, b) => a.id.localeCompare(b.id));
+    const anchor = ordered.find((row) => row.exact_lat != null && row.exact_lng != null) || ordered[0];
+    const pin = resolvePublicPin(
+      {
+        id: anchor.id,
+        addressFingerprint: anchor.address_fingerprint,
+        exactLat: anchor.exact_lat,
+        exactLng: anchor.exact_lng,
+        town: anchor.town,
+        state: anchor.state,
+        pinMode: anchor.pin_mode,
+      },
+      settings.privacyOffsetFeet,
+    );
+    if (!pin) continue;
+    const jobs = ordered
+      .sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""))
+      .map((row) => toPublicCard(row, photoMap.get(row.id) || [], reviewMap.get(row.id) || [], options.base));
+    const labelSource = ordered.find((row) => row.neighborhood) || ordered[0];
+    pins.push({
+      id: `pin_${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}`,
+      lat: pin.lat,
+      lng: pin.lng,
+      town: labelSource.town,
+      townSlug: labelSource.town_slug,
+      locationLabel: locationLabel(labelSource),
+      jobCount: jobs.length,
+      jobs,
+    });
+  }
+
+  const towns = new Map<string, string>();
+  const services = new Map<string, string>();
+  for (const row of publishedRows()) {
+    towns.set(row.town_slug, row.town);
+    for (const label of labelsOf(row)) services.set(serviceSlug(label), label);
+  }
+
+  return {
+    pins,
+    towns: [...towns.entries()]
+      .map(([slug, name]) => ({ slug, name }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    services: [...services.entries()]
+      .map(([slug, label]) => ({ slug, label }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+    maxZoom: settings.maxZoom,
+  };
+}
+
+export function searchPublic(query: string, base: string, limit = 24): PublicCard[] {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const rows = publishedRows();
+  let matched: JobRow[];
+  if (/^\d{5}$/.test(q)) {
+    matched = rows.filter((row) => row.zip === q);
+    if (!matched.length) {
+      const town = townByZip(q);
+      if (town) {
+        matched = rows.filter((row) => row.town.toLowerCase() === town.name.toLowerCase() && row.state === town.state);
+      }
+    }
+  } else {
+    const needle = q.toLowerCase();
+    const slug = slugify(q);
+    matched = rows.filter(
+      (row) =>
+        row.town.toLowerCase().includes(needle) ||
+        row.neighborhood.toLowerCase().includes(needle) ||
+        row.town_slug === slug ||
+        row.zip.startsWith(needle),
+    );
+  }
+  matched.sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""));
+  const limited = matched.slice(0, limit);
+  const photoMap = loadPhotos(limited.map((row) => row.id));
+  const reviewMap = loadReviews(limited.map((row) => row.id));
+  return limited.map((row) => toPublicCard(row, photoMap.get(row.id) || [], reviewMap.get(row.id) || [], base));
+}
+
+export function getPublishedJob(townSlug: string, jobSlug: string, base: string): PublicJob | null {
+  const row = getDb()
+    .prepare(`SELECT * FROM jobs WHERE town_slug = ? AND slug = ? AND status = 'published'`)
+    .get(townSlug, jobSlug) as JobRow | undefined;
+  if (!row) return null;
+  const photos = loadPhotos([row.id]).get(row.id) || [];
+  const reviews = loadReviews([row.id]).get(row.id) || [];
+  return toPublicJob(row, photos, reviews, base);
+}
+
+export function getPublishedPin(townSlug: string, jobSlug: string): { lat: number; lng: number } | null {
+  const row = getDb()
+    .prepare(`SELECT * FROM jobs WHERE town_slug = ? AND slug = ? AND status = 'published'`)
+    .get(townSlug, jobSlug) as JobRow | undefined;
+  if (!row) return null;
+  const settings = getSettings();
+  return resolvePublicPin(
+    {
+      id: row.id,
+      addressFingerprint: row.address_fingerprint,
+      exactLat: row.exact_lat,
+      exactLng: row.exact_lng,
+      town: row.town,
+      state: row.state,
+      pinMode: row.pin_mode,
+    },
+    settings.privacyOffsetFeet,
+  );
+}
+
+export function getPublishedStory(id: string, base: string): PublicJob | null {
+  const row = getDb().prepare(`SELECT * FROM jobs WHERE id = ? AND status = 'published'`).get(id) as JobRow | undefined;
+  if (!row) return null;
+  return toPublicJob(row, loadPhotos([row.id]).get(row.id) || [], loadReviews([row.id]).get(row.id) || [], base);
+}
+
+export function listSitemapJobs(): { townSlug: string; slug: string; updatedAt: string }[] {
+  return (
+    getDb().prepare(`SELECT town_slug AS townSlug, slug, updated_at AS updatedAt FROM jobs WHERE status = 'published'`)
+      .all() as { townSlug: string; slug: string; updatedAt: string }[]
+  );
+}
+
+export function listTowns(): { slug: string; name: string; state: string; count: number }[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT town_slug AS slug, town AS name, state, COUNT(*) AS count
+       FROM jobs WHERE status = 'published'
+       GROUP BY town_slug, town, state
+       ORDER BY town COLLATE NOCASE`,
+    )
+    .all() as { slug: string; name: string; state: string; count: number }[];
+  return rows;
+}
+
+export function relatedJobs(townSlug: string, exceptId: string, base: string, limit = 3): PublicCard[] {
+  return listPublicCards({ base, town: townSlug }).filter((job) => job.id !== exceptId).slice(0, limit);
+}
+
+export function statusCounts(): Record<JobStatus, number> {
+  const rows = getDb().prepare(`SELECT status, COUNT(*) AS count FROM jobs GROUP BY status`).all() as {
+    status: JobStatus;
+    count: number;
+  }[];
+  const counts: Record<JobStatus, number> = { draft: 0, published: 0, hidden: 0 };
+  for (const row of rows) counts[row.status] = row.count;
+  return counts;
+}
+
+function toAdmin(row: JobRow, base: string): AdminJob {
+  const settings = getSettings();
+  const photos = loadPhotos([row.id]).get(row.id) || [];
+  const reviews = loadReviews([row.id]).get(row.id) || [];
+  const publicPin = resolvePublicPin(
+    {
+      id: row.id,
+      addressFingerprint: row.address_fingerprint,
+      exactLat: row.exact_lat,
+      exactLng: row.exact_lng,
+      town: row.town,
+      state: row.state,
+      pinMode: row.pin_mode,
+    },
+    settings.privacyOffsetFeet,
+  );
+  return {
+    id: row.id,
+    hcpJobId: row.hcp_job_id,
+    title: row.title,
+    description: row.description,
+    completedAt: row.completed_at,
+    completedLabel: completedLabel(row.completed_at),
+    town: row.town,
+    townSlug: row.town_slug,
+    neighborhood: row.neighborhood,
+    state: row.state,
+    zip: row.zip,
+    locationLabel: locationLabel(row),
+    pinMode: row.pin_mode,
+    hasCoordinates: row.exact_lat != null && row.exact_lng != null,
+    publicPin,
+    status: row.status,
+    isShowcase: row.is_showcase === 1,
+    serviceLabels: labelsOf(row),
+    hcpJobType: row.hcp_job_type,
+    hcpTags: tagsOf(row),
+    slug: row.slug,
+    curated: row.curated === 1,
+    source: row.source,
+    href: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
+    photos: photos.map((photo) => ({
+      id: photo.id,
+      url: mediaUrl(base, photo.id),
+      isCover: photo.is_cover === 1,
+      role: photo.role,
+      sortOrder: photo.sort_order,
+      alt: photo.alt,
+      width: photo.width,
+      height: photo.height,
+    })),
+    reviews: reviews.map((review) => ({ id: review.id, ...toReview(review) })),
+  };
+}
+
+export function listAdminJobs(status: JobStatus | "all", base: string): AdminJob[] {
+  const rows =
+    status === "all"
+      ? (getDb().prepare(`SELECT * FROM jobs ORDER BY created_at DESC`).all() as JobRow[])
+      : (getDb()
+          .prepare(`SELECT * FROM jobs WHERE status = ? ORDER BY completed_at DESC, created_at DESC`)
+          .all(status) as JobRow[]);
+  return rows.map((row) => toAdmin(row, base));
+}
+
+export function getAdminJob(id: string, base: string): AdminJob | null {
+  const row = getDb().prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as JobRow | undefined;
+  if (!row) return null;
+  return toAdmin(row, base);
+}
+
+export function getJobRowByHcpId(hcpId: string): JobRow | undefined {
+  return getDb().prepare(`SELECT * FROM jobs WHERE hcp_job_id = ?`).get(hcpId) as JobRow | undefined;
+}
+
+function uniqueSlug(base: string, exceptId?: string): string {
+  const db = getDb();
+  let slug = base.slice(0, 90);
+  let n = 2;
+  while (true) {
+    const row = db.prepare(`SELECT id FROM jobs WHERE slug = ?`).get(slug) as { id: string } | undefined;
+    if (!row || row.id === exceptId) return slug;
+    slug = `${base.slice(0, 80)}-${n++}`;
+  }
+}
+
+export function upsertMappedJob(mapped: MappedJob, source = "hcp"): { id: string; created: boolean; status: JobStatus } {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const existing = getJobRowByHcpId(mapped.hcpJobId);
+  const settings = getSettings();
+
+  if (!mapped.completed) {
+    if (existing && existing.status !== "hidden") {
+      db.prepare(`UPDATE jobs SET status = 'hidden', updated_at = ? WHERE id = ?`).run(now, existing.id);
+    }
+    return { id: existing?.id || "", created: false, status: "hidden" };
+  }
+
+  let status: JobStatus;
+  if (existing?.curated) {
+    status = existing.status;
+  } else if (!existing) {
+    status = settings.autoPublish ? "published" : "draft";
+  } else if (settings.autoPublish) {
+    status = "published";
+  } else if (existing.status === "published") {
+    status = "published";
+  } else {
+    status = "draft";
+  }
+
+  if (!existing) {
+    const id = crypto.randomUUID();
+    const slug = uniqueSlug(`${slugify(mapped.title)}-${mapped.hcpJobId.slice(-6)}`);
+    db.prepare(
+      `INSERT INTO jobs (
+        id, hcp_job_id, address_fingerprint, title, description, completed_at, town, town_slug,
+        neighborhood, state, zip, exact_lat, exact_lng, pin_mode, status, is_showcase, service_labels,
+        hcp_job_type, hcp_tags, slug, curated, source, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 'offset', ?, 0, ?, ?, ?, ?, 0, ?, ?, ?)`,
+    ).run(
+      id,
+      mapped.hcpJobId,
+      mapped.fingerprint,
+      mapped.title,
+      mapped.description,
+      mapped.completedAt,
+      mapped.town,
+      mapped.townSlug,
+      mapped.state,
+      mapped.zip,
+      mapped.exactLat,
+      mapped.exactLng,
+      status,
+      JSON.stringify(mapped.serviceLabels),
+      mapped.hcpJobType,
+      JSON.stringify(mapped.hcpTags),
+      slug,
+      source,
+      now,
+      now,
+    );
+    return { id, created: true, status };
+  }
+
+  if (existing.curated) {
+    db.prepare(
+      `UPDATE jobs SET
+        address_fingerprint = ?, completed_at = ?, town = ?, town_slug = ?, state = ?, zip = ?,
+        exact_lat = ?, exact_lng = ?, hcp_job_type = ?, hcp_tags = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      mapped.fingerprint,
+      mapped.completedAt,
+      mapped.town,
+      mapped.townSlug,
+      mapped.state,
+      mapped.zip,
+      mapped.exactLat,
+      mapped.exactLng,
+      mapped.hcpJobType,
+      JSON.stringify(mapped.hcpTags),
+      status,
+      now,
+      existing.id,
+    );
+  } else {
+    db.prepare(
+      `UPDATE jobs SET
+        address_fingerprint = ?, title = ?, description = ?, completed_at = ?, town = ?, town_slug = ?,
+        state = ?, zip = ?, exact_lat = ?, exact_lng = ?, service_labels = ?, hcp_job_type = ?,
+        hcp_tags = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      mapped.fingerprint,
+      mapped.title,
+      mapped.description,
+      mapped.completedAt,
+      mapped.town,
+      mapped.townSlug,
+      mapped.state,
+      mapped.zip,
+      mapped.exactLat,
+      mapped.exactLng,
+      JSON.stringify(mapped.serviceLabels),
+      mapped.hcpJobType,
+      JSON.stringify(mapped.hcpTags),
+      status,
+      now,
+      existing.id,
+    );
+  }
+  return { id: existing.id, created: false, status };
+}
+
+export function unpublishByHcpId(hcpId: string): boolean {
+  const result = getDb()
+    .prepare(`UPDATE jobs SET status = 'hidden', updated_at = ? WHERE hcp_job_id = ? AND status != 'hidden'`)
+    .run(new Date().toISOString(), hcpId);
+  return result.changes > 0;
+}
+
+export function findPhotoByAttachment(jobId: string, attachmentId: string): PhotoRow | undefined {
+  return getDb()
+    .prepare(`SELECT * FROM photos WHERE job_id = ? AND hcp_attachment_id = ?`)
+    .get(jobId, attachmentId) as PhotoRow | undefined;
+}
+
+export function addPhoto(input: {
+  jobId: string;
+  storageKey: string;
+  role: PhotoRole;
+  attachmentId: string | null;
+  width: number;
+  height: number;
+  alt: string;
+}): string {
+  const db = getDb();
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const existing = db.prepare(`SELECT COUNT(*) AS c FROM photos WHERE job_id = ?`).get(input.jobId) as { c: number };
+  const sort = existing.c;
+  const isCover = existing.c === 0 ? 1 : 0;
+  db.prepare(
+    `INSERT INTO photos (
+      id, job_id, storage_key, is_cover, role, sort_order, hcp_attachment_id, width, height, alt, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.jobId,
+    input.storageKey,
+    isCover,
+    input.role,
+    sort,
+    input.attachmentId,
+    input.width,
+    input.height,
+    input.alt,
+    now,
+  );
+  return id;
+}
+
+export type AdminUpdate = {
+  title?: string;
+  description?: string;
+  neighborhood?: string;
+  serviceLabels?: string[];
+  isShowcase?: boolean;
+  pinMode?: "offset" | "town_center";
+  status?: JobStatus;
+  photos?: { id: string; role: PhotoRole; isCover: boolean; sortOrder: number }[];
+  review?: {
+    reviewerName: string;
+    rating: number;
+    text: string;
+    ownerResponse?: string;
+    source: "google" | "facebook" | "other";
+  } | null;
+};
+
+export function updateAdminJob(id: string, input: AdminUpdate, base: string): AdminJob {
+  const db = getDb();
+  const existing = db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as JobRow | undefined;
+  if (!existing) throw new ValidationError("Job not found");
+
+  const title = input.title !== undefined ? scrubText(input.title).slice(0, 140) : existing.title;
+  if (!title.trim()) throw new ValidationError("Title is required");
+  const description = input.description !== undefined ? scrubText(input.description).slice(0, 5000) : existing.description;
+  const neighborhood = input.neighborhood !== undefined ? input.neighborhood.trim().slice(0, 80) : existing.neighborhood;
+  if (neighborhood && looksLikeStreet(neighborhood)) {
+    throw new ValidationError("Enter a neighborhood or village, not a street address.");
+  }
+  const serviceLabels = input.serviceLabels
+    ? input.serviceLabels
+        .map((label) => scrubText(label).slice(0, 60))
+        .filter(Boolean)
+        .slice(0, 12)
+    : labelsOf(existing);
+  const pinMode = input.pinMode === "town_center" || input.pinMode === "offset" ? input.pinMode : existing.pin_mode;
+  const status = input.status && ["draft", "published", "hidden"].includes(input.status) ? input.status : existing.status;
+  const showcase = input.isShowcase === undefined ? existing.is_showcase : input.isShowcase ? 1 : 0;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `UPDATE jobs SET title = ?, description = ?, neighborhood = ?, service_labels = ?, pin_mode = ?,
+      status = ?, is_showcase = ?, curated = 1, updated_at = ? WHERE id = ?`,
+  ).run(title, description, neighborhood, JSON.stringify(serviceLabels), pinMode, status, showcase, now, id);
+
+  if (input.photos) {
+    const current = loadPhotos([id]).get(id) || [];
+    const known = new Set(current.map((photo) => photo.id));
+    const ordered = [...input.photos].sort((a, b) => a.sortOrder - b.sortOrder);
+    if (ordered.some((photo) => !known.has(photo.id))) throw new ValidationError("Unknown photo");
+    let coverId = ordered.find((photo) => photo.isCover)?.id || ordered[0]?.id;
+    const update = db.prepare(`UPDATE photos SET role = ?, is_cover = ?, sort_order = ?, alt = ? WHERE id = ? AND job_id = ?`);
+    ordered.forEach((photo, index) => {
+      const role: PhotoRole = photo.role === "before" || photo.role === "after" ? photo.role : "general";
+      const alt = `${role === "general" ? "Project" : role === "before" ? "Before" : "After"} photo of ${title}`;
+      update.run(role, photo.id === coverId ? 1 : 0, index, alt, photo.id, id);
+    });
+  }
+
+  if (input.review === null) {
+    db.prepare(`DELETE FROM reviews WHERE job_id = ?`).run(id);
+  } else if (input.review) {
+    const name = scrubText(input.review.reviewerName).slice(0, 40);
+    const text = scrubText(input.review.text).slice(0, 2000);
+    const response = scrubText(input.review.ownerResponse || "").slice(0, 2000);
+    const rating = Math.min(5, Math.max(1, Math.round(input.review.rating)));
+    const source = ["google", "facebook", "other"].includes(input.review.source) ? input.review.source : "other";
+    if (!name || !text) throw new ValidationError("A review needs a display name and text.");
+    db.prepare(`DELETE FROM reviews WHERE job_id = ?`).run(id);
+    db.prepare(
+      `INSERT INTO reviews (id, job_id, reviewer_name, rating, text, owner_response, source, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(crypto.randomUUID(), id, name, rating, text, response, source, now, now);
+  }
+
+  const updated = getAdminJob(id, base);
+  if (!updated) throw new ValidationError("Job not found");
+  return updated;
+}
+
+export async function deleteDemoJobs(): Promise<number> {
+  const db = getDb();
+  const jobs = db
+    .prepare(`SELECT id FROM jobs WHERE source = 'seed' OR hcp_job_id LIKE 'seed_%'`)
+    .all() as { id: string }[];
+  if (!jobs.length) return 0;
+  const ids = jobs.map((job) => job.id);
+  const placeholders = ids.map(() => "?").join(",");
+  const photos = db.prepare(`SELECT storage_key FROM photos WHERE job_id IN (${placeholders})`).all(...ids) as {
+    storage_key: string;
+  }[];
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM jobs WHERE id IN (${placeholders})`).run(...ids);
+  });
+  tx();
+  await Promise.all(photos.map((photo) => deleteStoredObject(photo.storage_key).catch(() => undefined)));
+  return jobs.length;
+}
+
+export function publishedServices(): { slug: string; label: string; count: number }[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const row of publishedRows()) {
+    for (const label of labelsOf(row)) {
+      const slug = serviceSlug(label);
+      const current = counts.get(slug) || { label, count: 0 };
+      current.count += 1;
+      counts.set(slug, current);
+    }
+  }
+  return [...counts.entries()]
+    .map(([slug, value]) => ({ slug, label: value.label, count: value.count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
