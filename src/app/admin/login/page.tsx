@@ -17,10 +17,9 @@ export default async function LoginPage({
     <main className="login-screen">
       <form className="login-card" method="post" action="/api/admin/login">
         <a className="brand" href="/">
-          <span className="mark" aria-hidden="true" />
+          <img src="/brand/mark.svg" alt="" width={40} height={40} />
           <span>
             <strong>Downspout</strong>
-            <em>Services</em>
           </span>
         </a>
         <h1>Staff sign in</h1>

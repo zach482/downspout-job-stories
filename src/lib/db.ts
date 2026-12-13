@@ -125,11 +125,12 @@ function migrate(db: Database.Database): void {
     max_zoom: "15",
     auto_publish: "false",
     cta_url: "https://www.downspoutservices.com",
-    cta_label: "Get a Free Estimate",
+    cta_label: "Get a Free Quote",
   };
   const insert = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
   const tx = db.transaction(() => {
     for (const [key, value] of Object.entries(defaults)) insert.run(key, value);
   });
   tx();
+  db.prepare(`UPDATE settings SET value = 'Get a Free Quote' WHERE key = 'cta_label' AND value = 'Get a Free Estimate'`).run();
 }

@@ -16,67 +16,87 @@
   var origin = script ? new URL(script.src, window.location.href).origin : window.location.origin;
 
   var CSS = `
-    :host { display: block; color: #1d313f; font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif; line-height: 1.45; }
+    :host {
+      --ds-teal: #093e52;
+      --ds-teal-deep: #0d526b;
+      --ds-cyan: #00b2e2;
+      --ds-navy: #093e52;
+      --ds-coast: #17314c;
+      --ds-ink: #093e52;
+      --ds-slate: #4a453e;
+      --ds-paper: #f7f6ef;
+      --ds-mist: #f8fafb;
+      --ds-line: #e3ddd2;
+      --ds-foam: #e7f6fc;
+      --ds-radius: 0.5rem;
+      --ds-radius-card: 1.5rem;
+      display: block;
+      color: var(--ds-ink);
+      font-family: "Outfit Variable", ui-sans-serif, system-ui, sans-serif;
+      line-height: 1.5;
+      background: transparent;
+    }
     * { box-sizing: border-box; }
     button, input { font: inherit; color: inherit; }
     a { color: #007b9e; }
     .bar, .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0 0 0.7rem; }
-    .chip { display: inline-flex; align-items: center; gap: 0.35rem; border: 1px solid #d5e2e8; background: #fff; border-radius: 999px; padding: 0.32rem 0.7rem; cursor: pointer; color: #003b4b; }
-    .chip.on { background: #003b4b; color: #fff; border-color: #003b4b; }
+    .chip { display: inline-flex; align-items: center; gap: 0.35rem; border: 1px solid var(--ds-line); background: #fff; border-radius: 999px; padding: 0.32rem 0.7rem; cursor: pointer; color: var(--ds-teal); font-weight: 600; font-size: 13px; }
+    .chip.on { background: var(--ds-cyan); color: var(--ds-teal); border-color: var(--ds-cyan); }
     .ico { width: 16px; height: 16px; display: inline-block; vertical-align: -3px; }
     .chip .ico, .avatar .ico { width: 16px; height: 16px; display: block; }
-    .compare { position: relative; height: 260px; background: #022833; overflow: hidden; }
+    .compare { position: relative; height: 260px; background: var(--ds-coast); overflow: hidden; }
     .compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
     .compare .badge.after { left: auto; right: 0.7rem; }
     .compare .handle { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fff; pointer-events: none; }
     .compare input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
-    .map { height: 560px; border-radius: 18px; overflow: hidden; background: #d7e8ee; }
+    .map { height: 560px; border-radius: var(--ds-radius-card); overflow: hidden; background: var(--ds-stone, #e7e2d8); border: 1px solid var(--ds-line); }
     .layout { display: grid; grid-template-columns: 1fr; position: relative; }
-    .drawer { position: absolute; top: 0; right: 0; height: 100%; width: min(420px, 100%); background: #fff; box-shadow: -16px 0 40px rgba(2,40,51,0.16); overflow: auto; z-index: 2000; }
-    .drawer header, .drawer .pad { padding: 0.9rem 1rem; }
-    .drawer h3 { font-family: Georgia, serif; font-size: 1.55rem; margin: 0.2rem 0; letter-spacing: -0.03em; }
-    .muted { color: #5c7080; font-size: 0.92rem; }
-    .stage { position: relative; background: #022833; }
+    .drawer { position: absolute; top: 0; right: 0; height: 100%; width: min(420px, 100%); background: var(--ds-paper); border-left: 1px solid var(--ds-line); box-shadow: -18px 0 44px -28px rgba(9,62,82,0.55); overflow: auto; z-index: 2000; }
+    .drawer header, .drawer .pad { padding: 0.9rem 1rem 1.2rem; }
+    .drawer h3 { font-family: inherit; font-weight: 500; font-size: 1.65rem; margin: 0.35rem 0; letter-spacing: -0.035em; }
+    .muted { color: var(--ds-slate); font-size: 0.92rem; }
+    .stage { position: relative; background: var(--ds-coast); }
     .stage img { width: 100%; height: 240px; object-fit: cover; display: block; }
-    .badge { position: absolute; left: 0.7rem; top: 0.7rem; background: #fff; color: #003b4b; border-radius: 999px; padding: 0.15rem 0.55rem; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+    .badge { position: absolute; left: 0.7rem; top: 0.7rem; background: var(--ds-cyan); color: var(--ds-teal); border-radius: 999px; padding: 0.15rem 0.55rem; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
     .thumbs { display: flex; gap: 0.4rem; overflow: auto; padding: 0.6rem 1rem 0; }
     .thumbs button { border: 2px solid transparent; padding: 0; border-radius: 8px; background: none; cursor: pointer; }
     .thumbs img { width: 72px; height: 54px; object-fit: cover; display: block; border-radius: 6px; }
-    .stars { color: #e2a100; letter-spacing: 0.08em; }
-    .cta { display: flex; justify-content: center; margin-top: 0.9rem; background: #00b2e2; color: #022833; text-decoration: none; font-weight: 750; border-radius: 999px; padding: 0.8rem 1rem; }
-    .stars .dim { color: #d5dde2; }
+    .stars { color: var(--ds-teal); letter-spacing: 0.08em; }
+    .cta { display: flex; justify-content: center; margin-top: 0.9rem; background: var(--ds-teal); color: #fff; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; border-radius: 999px; min-height: 2.75rem; align-items: center; padding: 0.8rem 1.4rem; }
+    .cta:hover { background: var(--ds-teal-deep); }
+    .stars .dim { color: var(--ds-line); }
     .feed { display: grid; gap: 0.8rem; }
-    .post { background: #fff; border: 1px solid #d5e2e8; border-radius: 16px; overflow: hidden; }
+    .post { background: var(--ds-paper); border: 1px solid var(--ds-line); border-radius: var(--ds-radius-card); overflow: hidden; }
     .post header { display: flex; gap: 0.7rem; align-items: center; padding: 0.75rem 0.9rem 0.4rem; }
-    .avatar { width: 38px; height: 38px; border-radius: 50%; background: #003b4b; color: #00b2e2; display: grid; place-items: center; flex: none; }
+    .avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--ds-teal); color: var(--ds-cyan); display: grid; place-items: center; flex: none; }
     .avatar .ico { width: 18px; height: 18px; }
     .post h3 { margin: 0; font-size: 1rem; }
     .post img.cover { width: 100%; height: 210px; object-fit: cover; display: block; }
     .post .pad { padding: 0.7rem 0.9rem 0.9rem; }
-    .drawer-top { display: flex; justify-content: flex-end; padding: 0.55rem 0.7rem; position: sticky; top: 0; background: #fff; z-index: 3; border-bottom: 1px solid #d5e2e8; }
-    .close { border: 0; background: #003b4b; color: #fff; border-radius: 999px; padding: 0.35rem 0.75rem; cursor: pointer; }
-    .review { background: #e7f6fb; border-radius: 12px; padding: 0.7rem 0.8rem; margin-top: 0.7rem; }
-    .empty, .error { padding: 1rem; background: #fff; border: 1px solid #d5e2e8; border-radius: 14px; }
-    .search { display: flex; gap: 0.5rem; background: #003b4b; color: #fff; border-radius: 16px; padding: 0.9rem; align-items: center; }
-    .search input { flex: 1; border: 0; border-radius: 999px; padding: 0.65rem 0.8rem; min-width: 0; }
-    .search button, .panel button.primary { background: #00b2e2; color: #022833; border: 0; border-radius: 999px; padding: 0.65rem 0.9rem; font-weight: 700; cursor: pointer; }
+    .drawer-top { display: flex; justify-content: flex-end; padding: 0.55rem 0.7rem; position: sticky; top: 0; background: var(--ds-paper); z-index: 3; border-bottom: 1px solid var(--ds-line); }
+    .close { border: 1px solid var(--ds-line); background: #fff; color: var(--ds-teal); border-radius: var(--ds-radius); padding: 0.35rem 0.75rem; cursor: pointer; font-weight: 600; }
+    .review { background: #fff; border: 1px solid var(--ds-line); border-radius: var(--ds-radius-card); padding: 0.85rem 1rem; margin-top: 0.8rem; }
+    .empty, .error { padding: 1rem; background: #fff; border: 1px solid var(--ds-line); border-radius: var(--ds-radius-card); }
+    .search { display: flex; gap: 0.5rem; background: var(--ds-paper); color: var(--ds-ink); border: 1px solid var(--ds-line); border-radius: var(--ds-radius-card); padding: 0.9rem; align-items: center; }
+    .search input { flex: 1; border: 1px solid var(--ds-line); border-radius: var(--ds-radius); padding: 0.65rem 0.8rem; min-width: 0; background: #fff; }
+    .search button, .panel button.primary { background: var(--ds-teal); color: #fff; border: 0; border-radius: 999px; padding: 0.65rem 0.9rem; font-weight: 600; cursor: pointer; }
     .panel { position: fixed; inset: 0; z-index: 2147483000; display: none; }
     .panel.open { display: block; }
     .panel .shade { position: absolute; inset: 0; background: rgba(2, 40, 51, 0.45); }
-    .panel .sheet { position: absolute; top: 0; right: 0; height: 100%; width: min(440px, 100%); background: #f4f7f8; overflow: auto; padding: 1rem; }
-    .card { display: grid; grid-template-columns: 112px 1fr; gap: 0.7rem; background: #fff; border-radius: 14px; overflow: hidden; text-decoration: none; color: inherit; margin: 0.6rem 0; border: 1px solid #d5e2e8; }
+    .panel .sheet { position: absolute; top: 0; right: 0; height: 100%; width: min(440px, 100%); background: var(--ds-paper); overflow: auto; padding: 1rem; }
+    .card { display: grid; grid-template-columns: 112px 1fr; gap: 0.7rem; background: #fff; border-radius: var(--ds-radius-card); overflow: hidden; text-decoration: none; color: inherit; margin: 0.6rem 0; border: 1px solid var(--ds-line); }
     .card img { width: 112px; height: 100%; object-fit: cover; min-height: 88px; }
     .card div { padding: 0.55rem 0.7rem 0.65rem 0; }
     .card strong { display: block; }
     .row { display: flex; gap: 0.8rem; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 0.4rem; }
-    .tile { flex: 0 0 260px; scroll-snap-align: start; background: #fff; border-radius: 16px; overflow: hidden; text-decoration: none; color: inherit; border: 1px solid #d5e2e8; }
-    .tile img { width: 100%; height: 160px; object-fit: cover; display: block; }
+    .tile { flex: 0 0 260px; scroll-snap-align: start; background: transparent; border-radius: 0; overflow: hidden; text-decoration: none; color: inherit; border: 0; }
+    .tile img { width: 100%; height: 160px; object-fit: cover; display: block; border-radius: var(--ds-radius-card); }
     .tile div { padding: 0.75rem 0.85rem 0.9rem; }
     .seo { display: grid; gap: 0.7rem; }
-    .seo a { display: block; background: #fff; border: 1px solid #d5e2e8; border-radius: 14px; padding: 0.85rem 1rem; text-decoration: none; color: inherit; }
-    .seo h3 { margin: 0.15rem 0; font-family: Georgia, serif; font-size: 1.25rem; }
+    .seo a { display: block; background: transparent; border: 0; border-top: 1px solid var(--ds-ink); border-radius: 0; padding: 0.85rem 0; text-decoration: none; color: inherit; }
+    .seo h3 { margin: 0.15rem 0; font-family: inherit; font-weight: 500; letter-spacing: -0.03em; font-size: 1.25rem; }
     .pin { background: transparent; border: 0; }
-    .pin span { display: block; width: 18px; height: 18px; border-radius: 50% 50% 50% 0; background: #00b2e2; border: 2px solid #003b4b; transform: rotate(-45deg); box-shadow: 0 4px 10px rgba(0,59,75,.3); }
+    .pin span { display: block; width: 18px; height: 18px; border-radius: 50% 50% 50% 0; background: var(--ds-cyan); border: 2px solid var(--ds-teal); transform: rotate(-45deg); box-shadow: 0 4px 10px rgba(9,62,82,.3); }
   `;
 
   function api(path) {
@@ -222,7 +242,7 @@
       '<a class="cta" href="' +
       esc(config.ctaUrl || "https://www.downspoutservices.com") +
       '">' +
-      esc(config.ctaLabel || "Get a Free Estimate") +
+      esc(config.ctaLabel || "Get a Free Quote") +
       "</a></div>";
     var range = drawer.querySelector(".compare input");
     if (range) {
@@ -315,7 +335,7 @@
 
     var map;
     var markers = [];
-    var config = { ctaUrl: origin, ctaLabel: "Get a Free Estimate", maxZoom: 15, mapProvider: "osm", googleMapsApiKey: null };
+    var config = { ctaUrl: origin, ctaLabel: "Get a Free Quote", maxZoom: 15, mapProvider: "osm", googleMapsApiKey: null };
     var leafletPromise;
 
     function loadLeaflet() {
@@ -481,7 +501,7 @@
 
   function mountNeighborhood(host) {
     var root = shadow(host);
-    var config = { ctaUrl: origin, ctaLabel: "Get a Free Estimate" };
+    var config = { ctaUrl: origin, ctaLabel: "Get a Free Quote" };
     api("/api/public/config").then(function (next) { config = next; }).catch(function () {});
     var form = document.createElement("form");
     form.className = "search";
@@ -491,7 +511,7 @@
     var panel = document.createElement("div");
     panel.className = "panel";
     panel.innerHTML =
-      '<div class="shade"></div><div class="sheet" role="dialog" aria-label="Jobs near you"><button class="close" type="button" aria-label="Close">×</button><h2 style="font-family:Georgia,serif">Jobs near you</h2><div class="results"></div><a class="cta" href="' +
+      '<div class="shade"></div><div class="sheet" role="dialog" aria-label="Jobs near you"><button class="close" type="button" aria-label="Close">×</button><h2 style="font-weight:500;letter-spacing:-0.035em">Jobs near you</h2><div class="results"></div><a class="cta" href="' +
       esc(config.ctaUrl) +
       '">' +
       esc(config.ctaLabel) +
@@ -602,7 +622,7 @@
     var root = shadow(host);
     var town = host.getAttribute("data-town") || "";
     var service = host.getAttribute("data-service") || "";
-    var config = { ctaUrl: "https://www.downspoutservices.com", ctaLabel: "Get a Free Estimate", jobTypes: [] };
+    var config = { ctaUrl: "https://www.downspoutservices.com/quote", ctaLabel: "Get a Free Quote", jobTypes: [] };
     function load(nextTown) {
       var query = new URLSearchParams({ limit: "8" });
       if (nextTown) query.set("town", nextTown);

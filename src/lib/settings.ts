@@ -18,7 +18,7 @@ export function getSettings(): AppSettings {
     maxZoom: clampMaxZoom(Number(map.get("max_zoom") || 15)),
     autoPublish: map.get("auto_publish") === "true",
     ctaUrl: map.get("cta_url") || "https://www.downspoutservices.com",
-    ctaLabel: map.get("cta_label") || "Get a Free Estimate",
+    ctaLabel: map.get("cta_label") || "Get a Free Quote",
   };
 }
 

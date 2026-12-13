@@ -1,4 +1,5 @@
 import { connection } from "next/server";
+import { COMPANY } from "@/lib/constants";
 import { Footer } from "@/components/footer";
 import { Header } from "@/components/header";
 import { ensureReady } from "@/lib/ready";
@@ -13,7 +14,15 @@ export default async function PublicLayout({ children }: { children: React.React
       <a className="skip" href="#content">
         Skip to content
       </a>
-      <Header ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} />
+      <div className="sticky-chrome">
+        <div className="utility-bar">
+          <div className="wrap">
+            <span>Serving RI, CT & MA</span>
+            <a href={`tel:${COMPANY.phoneE164}`}>{COMPANY.phoneDisplay}</a>
+          </div>
+        </div>
+        <Header ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} />
+      </div>
       <div id="content">{children}</div>
       <Footer />
     </>

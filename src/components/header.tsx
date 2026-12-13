@@ -4,10 +4,10 @@ export function Header({ ctaUrl, ctaLabel }: { ctaUrl: string; ctaLabel: string 
   return (
     <header className="site-header">
       <a className="brand" href="/">
-        <span className="mark" aria-hidden="true" />
+        <img src="/brand/mark.svg" alt="" width={40} height={40} />
         <span>
           <strong>Downspout</strong>
-          <em>Services</em>
+          <em>Home Services</em>
         </span>
       </a>
       <nav aria-label="Primary">

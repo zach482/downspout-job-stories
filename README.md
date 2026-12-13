@@ -137,6 +137,31 @@ Widget styles live in a shadow root, so they do not inherit or overwrite the Web
 
 OpenStreetMap tiles are the default and need no key. Set `GOOGLE_MAPS_API_KEY` (HTTP-referrer restricted) to switch embeds to Google Maps.
 
+## Embedding on the new Downspout site
+
+The marketing site in [zach482/downspout-website](https://github.com/zach482/downspout-website) is a Vite and React single-page app using React Router. Routes are declared in `src/App.tsx`. A production build is static files from `vite build`. The repo does not name a host.
+
+The job-story widgets are a separate app. Drop the loader into a React page with a container `div`. Styles stay inside a shadow root and use the same tokens as `src/index.css` (`--ds-teal`, `--ds-cyan`, `--ds-coast`, `--ds-paper`, and the rest). The typeface is Outfit Variable, which that site already loads, so a widget on the page uses the same font.
+
+There is no per-town route yet. The service-area page is `/service-areas`. Service pages are `/services/:slug`, for example `/services/roof-washing` and `/services/gutter-cleaning`. The residential call to action is **Get a Free Quote**, which goes to `/quote`.
+
+Town section, for example inside the service-area page:
+
+```html
+<div id="ds-town-feed" data-town="warwick"></div>
+<div id="ds-job-map" data-town="warwick"></div>
+<script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
+```
+
+Service page, for example `/services/roof-washing`:
+
+```html
+<div id="ds-job-carousel" data-service="washing"></div>
+<script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
+```
+
+In React, render the empty divs and add the script once in `index.html` or with a small effect. Point the widget CTA at this site’s `/quote` (same origin) or at the absolute quote URL if the widgets stay on `jobs.downspoutservices.com`.
+
 ## CompanyCam
 
 CompanyCam is optional. With no token, sync never calls it.

@@ -21,8 +21,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   return (
     <div className="admin">
       <aside className="admin-nav">
-        <a className="brand" href="/">
-          <span className="mark" aria-hidden="true" />
+        <a className="brand" href="/admin">
+          <img src="/brand/mark.svg" alt="" width={36} height={36} />
           <span>
             <strong>Downspout</strong>
             <em>Staff</em>

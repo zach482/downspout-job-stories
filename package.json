@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.716.0",
+    "@fontsource-variable/outfit": "^5.3.1",
     "better-sqlite3": "^11.8.1",
     "leaflet": "^1.9.4",
     "next": "^15.5.0",

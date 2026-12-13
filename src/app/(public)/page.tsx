@@ -40,7 +40,7 @@ export default async function HomePage() {
               <a className="cta" href={settings.ctaUrl}>
                 {settings.ctaLabel}
               </a>
-              <a className="cta on-dark" href="/jobs">
+              <a className="cta quiet" href="/jobs">
                 Browse every town
               </a>
             </div>
