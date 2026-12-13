@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { ContactActions } from "@/components/contact-actions";
 import { Gallery } from "@/components/gallery";
 import { JobCard } from "@/components/job-card";
 import { JobPinMap } from "@/components/job-pin-map";
 import { JsonLd } from "@/components/json-ld";
 import { canonicalBase } from "@/lib/http";
 import { getPublishedJob, getPublishedPin, relatedJobs } from "@/lib/jobs";
+import { phoneE164 } from "@/lib/phone";
 import { localBusiness } from "@/lib/schema";
 import { ensureReady } from "@/lib/ready";
 import { getSettings } from "@/lib/settings";
@@ -79,7 +81,7 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
           name: story.title,
           serviceType: story.serviceLabels[0] || "Exterior home service",
           description: story.description,
-          provider: localBusiness(),
+          provider: localBusiness(phoneE164(settings.phone)),
           areaServed: {
             "@type": "City",
             name: story.town,
@@ -149,9 +151,12 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
             <div className="side-card">
               <strong>Want this at your place?</strong>
               <p className="help">Tell us the town and the service. Estimates are free.</p>
-              <a className="cta" href={settings.ctaUrl}>
-                {settings.ctaLabel}
-              </a>
+              <ContactActions
+                ctaUrl={settings.ctaUrl}
+                ctaLabel={settings.ctaLabel}
+                phone={settings.phone}
+                town={story.town}
+              />
             </div>
           </aside>
         </div>

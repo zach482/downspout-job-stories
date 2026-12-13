@@ -21,6 +21,7 @@ type Props = {
     autoPublish: boolean;
     ctaUrl: string;
     ctaLabel: string;
+    phone: string;
   };
   sync: SyncRun;
   syncRunning: boolean;
@@ -160,6 +161,16 @@ export function SettingsPanel(props: Props) {
           Auto-publish completed Housecall Pro jobs
         </label>
         <p className="help">Leave this off to review each job as a draft. Canceled and deleted jobs are hidden either way.</p>
+        <label>
+          Business phone
+          <input
+            value={settings.phone}
+            onChange={(event) => setSettings({ ...settings, phone: event.target.value })}
+          />
+        </label>
+        <p className="help">
+          One number for the header, footer, job pages, town pages, and widgets. Call uses tel: and Text uses sms: with a short note that names the town.
+        </p>
         <label>
           Estimate link
           <input value={settings.ctaUrl} onChange={(event) => setSettings({ ...settings, ctaUrl: event.target.value })} />

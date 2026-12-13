@@ -1,7 +1,8 @@
 import { connection } from "next/server";
-import { COMPANY } from "@/lib/constants";
+import { ContactActions } from "@/components/contact-actions";
 import { Footer } from "@/components/footer";
 import { Header } from "@/components/header";
+import { phoneContact } from "@/lib/phone";
 import { ensureReady } from "@/lib/ready";
 import { getSettings } from "@/lib/settings";
 
@@ -9,6 +10,7 @@ export default async function PublicLayout({ children }: { children: React.React
   await connection();
   await ensureReady();
   const settings = getSettings();
+  const contact = phoneContact(settings.phone);
   return (
     <>
       <a className="skip" href="#content">
@@ -18,13 +20,14 @@ export default async function PublicLayout({ children }: { children: React.React
         <div className="utility-bar">
           <div className="wrap">
             <span>Serving RI, CT & MA</span>
-            <a href={`tel:${COMPANY.phoneE164}`}>{COMPANY.phoneDisplay}</a>
+            <a href={contact.tel}>{contact.display}</a>
           </div>
         </div>
-        <Header ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} />
+        <Header ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} phone={settings.phone} />
       </div>
       <div id="content">{children}</div>
-      <Footer />
+      <Footer phone={settings.phone} />
+      <ContactActions ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} phone={settings.phone} sticky />
     </>
   );
 }

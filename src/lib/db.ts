@@ -126,6 +126,7 @@ function migrate(db: Database.Database): void {
     auto_publish: "false",
     cta_url: "https://www.downspoutservices.com",
     cta_label: "Get a Free Quote",
+    phone: "(401) 246-7709",
   };
   const insert = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
   const tx = db.transaction(() => {

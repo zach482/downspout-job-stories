@@ -68,6 +68,18 @@
     .stars { color: var(--ds-teal); letter-spacing: 0.08em; }
     .cta { display: flex; justify-content: center; margin-top: 0.9rem; background: var(--ds-teal); color: #fff; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; border-radius: 999px; min-height: 2.75rem; align-items: center; padding: 0.8rem 1.4rem; }
     .cta:hover { background: var(--ds-teal-deep); }
+    .contact { display: grid; gap: 0.5rem; margin-top: 0.9rem; }
+    .contact .cta { margin-top: 0; }
+    .phone-desk { display: none; margin: 0; font-weight: 600; }
+    .phone-desk a { color: var(--ds-teal); text-decoration: none; }
+    .reach { display: none; gap: 0.45rem; }
+    .reach a { display: flex; align-items: center; justify-content: center; min-height: 2.75rem; border-radius: 999px; border: 1px solid var(--ds-line); background: #fff; color: var(--ds-teal); font-weight: 600; text-decoration: none; }
+    @media (max-width: 720px) {
+      .reach { display: grid; grid-template-columns: 1fr 1fr; }
+    }
+    @media (min-width: 721px) {
+      .phone-desk { display: block; }
+    }
     .stars .dim { color: var(--ds-line); }
     .feed { display: grid; gap: 0.8rem; }
     .post { background: var(--ds-paper); border: 1px solid var(--ds-line); border-radius: var(--ds-radius-card); overflow: hidden; }
@@ -131,6 +143,35 @@
       seal: '<path d="M12 3l7 3v6c0 5-3 7-7 9-4-2-7-4-7-9V6z" fill="#00b2e2"/>',
     };
     return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || paths.wash) + "</svg>";
+  }
+
+  var DEFAULT_PHONE = "(401) 246-7709";
+  var DEFAULT_E164 = "+14012467709";
+
+  function contactHtml(config, town) {
+    var label = (config && config.ctaLabel) || "Get a Free Quote";
+    var href = (config && config.ctaUrl) || "https://www.downspoutservices.com";
+    var display = (config && config.phone) || DEFAULT_PHONE;
+    var e164 = (config && config.phoneE164) || DEFAULT_E164;
+    var place = String(town || "Rhode Island").replace(/\s+/g, " ").trim() || "Rhode Island";
+    var body = "Hi Downspout, I saw your work in " + place + " and would like a quote.";
+    return (
+      '<div class="contact"><a class="cta" href="' +
+      esc(href) +
+      '">' +
+      esc(label) +
+      '</a><p class="phone-desk"><a href="tel:' +
+      esc(e164) +
+      '">' +
+      esc(display) +
+      '</a></p><div class="reach"><a href="tel:' +
+      esc(e164) +
+      '">Call</a><a href="sms:' +
+      esc(e164) +
+      "?&body=" +
+      encodeURIComponent(body) +
+      '">Text</a></div></div>'
+    );
   }
 
   function esc(value) {
@@ -252,11 +293,8 @@
           (review.ownerResponse ? "<p><strong>Downspout: </strong>" + esc(review.ownerResponse) + "</p>" : "") +
           "</div>"
         : "") +
-      '<a class="cta" href="' +
-      esc(config.ctaUrl || "https://www.downspoutservices.com") +
-      '">' +
-      esc(config.ctaLabel || "Get a Free Quote") +
-      "</a></div>";
+      contactHtml(config, story.town) +
+      "</div>";
     var range = drawer.querySelector(".compare input");
     if (range) {
       range.addEventListener("input", function () {
@@ -592,11 +630,7 @@
     var panel = document.createElement("div");
     panel.className = "panel";
     panel.innerHTML =
-      '<div class="shade"></div><div class="sheet" role="dialog" aria-label="Jobs near you"><button class="close" type="button" aria-label="Close">×</button><h2 style="font-weight:500;letter-spacing:-0.035em">Jobs near you</h2><div class="results"></div><a class="cta" href="' +
-      esc(config.ctaUrl) +
-      '">' +
-      esc(config.ctaLabel) +
-      "</a></div>";
+      '<div class="shade"></div><div class="sheet" role="dialog" aria-label="Jobs near you"><button class="close" type="button" aria-label="Close">×</button><h2 style="font-weight:500;letter-spacing:-0.035em">Jobs near you</h2><div class="results"></div><div class="contact-slot"></div></div>';
     root.appendChild(panel);
     function close() {
       panel.classList.remove("open");
@@ -605,6 +639,11 @@
     function onKey(event) {
       if (event.key === "Escape") close();
     }
+    function paintContact(town) {
+      var slot = panel.querySelector(".contact-slot");
+      if (slot) slot.innerHTML = contactHtml(config, town);
+    }
+    paintContact("");
     panel.querySelector(".close").addEventListener("click", close);
     panel.querySelector(".shade").addEventListener("click", close);
     form.addEventListener("submit", function (event) {
@@ -615,9 +654,7 @@
       panel.classList.add("open");
       document.removeEventListener("keydown", onKey);
       document.addEventListener("keydown", onKey);
-      var cta = panel.querySelector(".cta");
-      cta.href = config.ctaUrl;
-      cta.textContent = config.ctaLabel;
+      paintContact(String(q || ""));
       api("/api/public/search?q=" + encodeURIComponent(String(q)))
         .then(function (data) {
           results.innerHTML = "";
@@ -737,11 +774,9 @@
               stars(job.rating) +
               "<p>" +
               esc(job.excerpt || "") +
-              '</p><a class="cta" href="' +
-              esc(config.ctaUrl) +
-              '">' +
-              esc(config.ctaLabel) +
-              "</a></div>";
+              "</p>" +
+              contactHtml(config, job.town || nextTown) +
+              "</div>";
             feed.appendChild(article);
           });
           if (!(data.jobs || []).length) {
@@ -821,11 +856,8 @@
               esc(story.description || story.excerpt || "") +
               "</p>" +
               (review ? "<blockquote class='review'><p>" + esc(review.text) + "</p><div class='muted'>" + esc(review.reviewerName) + " · Google</div></blockquote>" : "") +
-              '<a class="cta" href="' +
-              esc(config.ctaUrl) +
-              '">' +
-              esc(config.ctaLabel) +
-              "</a></div>";
+              contactHtml(config, story.town) +
+              "</div>";
             list.appendChild(article);
           }).catch(function () {});
         });

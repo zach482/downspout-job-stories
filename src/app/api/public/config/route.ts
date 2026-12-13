@@ -1,5 +1,6 @@
 import { COMPANY } from "@/lib/constants";
 import { corsPreflight, json } from "@/lib/http";
+import { phoneE164 } from "@/lib/phone";
 import { ensureReady } from "@/lib/ready";
 import { JOB_TYPE_FILTERS } from "@/lib/services";
 import { getSettings } from "@/lib/settings";
@@ -18,7 +19,8 @@ export async function GET() {
   return json(
     {
       companyName: COMPANY.name,
-      phone: COMPANY.phoneDisplay,
+      phone: settings.phone,
+      phoneE164: phoneE164(settings.phone),
       website: COMPANY.website,
       maxZoom: settings.maxZoom,
       ctaUrl: settings.ctaUrl,

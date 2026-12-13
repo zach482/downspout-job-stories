@@ -4,6 +4,7 @@ import { COMPANY } from "@/lib/constants";
 import { canonicalBase } from "@/lib/http";
 import { listPublicCards, listTowns, statusCounts } from "@/lib/jobs";
 import { ensureReady } from "@/lib/ready";
+import { phoneE164 } from "@/lib/phone";
 import { localBusiness } from "@/lib/schema";
 import { getSettings } from "@/lib/settings";
 
@@ -23,7 +24,7 @@ export default async function HomePage() {
       <JsonLd
         data={{
           "@context": "https://schema.org",
-          ...localBusiness(),
+          ...localBusiness(phoneE164(settings.phone)),
           description: COMPANY.description,
         }}
       />
@@ -54,7 +55,7 @@ export default async function HomePage() {
                 <span>towns on the map</span>
               </div>
               <div>
-                <b>{COMPANY.phoneDisplay}</b>
+                <b>{settings.phone}</b>
                 <span>a real person in Rhode Island</span>
               </div>
             </div>

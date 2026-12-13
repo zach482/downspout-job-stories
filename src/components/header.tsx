@@ -1,6 +1,7 @@
-import { COMPANY } from "@/lib/constants";
+import { phoneContact } from "@/lib/phone";
 
-export function Header({ ctaUrl, ctaLabel }: { ctaUrl: string; ctaLabel: string }) {
+export function Header({ ctaUrl, ctaLabel, phone }: { ctaUrl: string; ctaLabel: string; phone: string }) {
+  const contact = phoneContact(phone);
   return (
     <header className="site-header">
       <a className="brand" href="/">
@@ -14,8 +15,8 @@ export function Header({ ctaUrl, ctaLabel }: { ctaUrl: string; ctaLabel: string 
         <a href="/jobs">Work</a>
         <a href="/#towns">Towns</a>
         <a href="/demo/widgets">Widgets</a>
-        <a className="phone" href={`tel:${COMPANY.phoneE164}`}>
-          {COMPANY.phoneDisplay}
+        <a className="phone" href={contact.tel}>
+          {contact.display}
         </a>
         <a className="cta" href={ctaUrl}>
           {ctaLabel}

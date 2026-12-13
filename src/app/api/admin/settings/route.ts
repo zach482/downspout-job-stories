@@ -40,6 +40,7 @@ export async function PUT(req: Request) {
     autoPublish?: boolean;
     ctaUrl?: string;
     ctaLabel?: string;
+    phone?: string;
   };
   updateSettings({
     privacyOffsetFeet: body.privacyOffsetFeet,
@@ -47,6 +48,7 @@ export async function PUT(req: Request) {
     autoPublish: body.autoPublish,
     ctaUrl: body.ctaUrl,
     ctaLabel: body.ctaLabel,
+    phone: body.phone,
   });
   return json(payload());
 }

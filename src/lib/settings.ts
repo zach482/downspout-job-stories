@@ -1,3 +1,4 @@
+import { DEFAULT_PHONE_DISPLAY, formatPhoneDisplay } from "./phone";
 import { clampMaxZoom, clampOffsetFeet } from "./privacy";
 import { getDb } from "./db";
 
@@ -7,6 +8,7 @@ export type AppSettings = {
   autoPublish: boolean;
   ctaUrl: string;
   ctaLabel: string;
+  phone: string;
 };
 
 export function getSettings(): AppSettings {
@@ -19,6 +21,7 @@ export function getSettings(): AppSettings {
     autoPublish: map.get("auto_publish") === "true",
     ctaUrl: map.get("cta_url") || "https://www.downspoutservices.com",
     ctaLabel: map.get("cta_label") || "Get a Free Quote",
+    phone: formatPhoneDisplay(map.get("phone") || DEFAULT_PHONE_DISPLAY),
   };
 }
 
@@ -31,6 +34,7 @@ export function updateSettings(input: Partial<AppSettings>): AppSettings {
     autoPublish: input.autoPublish ?? current.autoPublish,
     ctaUrl: (input.ctaUrl ?? current.ctaUrl).trim() || current.ctaUrl,
     ctaLabel: (input.ctaLabel ?? current.ctaLabel).trim() || current.ctaLabel,
+    phone: formatPhoneDisplay((input.phone ?? current.phone).trim() || current.phone),
   };
   const upsert = db.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -41,6 +45,7 @@ export function updateSettings(input: Partial<AppSettings>): AppSettings {
     upsert.run("auto_publish", next.autoPublish ? "true" : "false");
     upsert.run("cta_url", next.ctaUrl);
     upsert.run("cta_label", next.ctaLabel);
+    upsert.run("phone", next.phone);
   });
   tx();
   return next;

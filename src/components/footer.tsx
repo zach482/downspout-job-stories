@@ -1,6 +1,8 @@
 import { COMPANY } from "@/lib/constants";
+import { phoneContact } from "@/lib/phone";
 
-export function Footer() {
+export function Footer({ phone }: { phone: string }) {
+  const contact = phoneContact(phone);
   return (
     <footer className="site-footer">
       <div className="wrap footer-grid">
@@ -10,7 +12,7 @@ export function Footer() {
             Exterior crews based in Rhode Island. Roof and house washing, gutters, windows, pavers, and holiday lights.
           </p>
           <p>
-            <a href={`tel:${COMPANY.phoneE164}`}>{COMPANY.phoneDisplay}</a>
+            <a href={contact.tel}>{contact.display}</a>
             <br />
             <a href={COMPANY.website}>downspoutservices.com</a>
           </p>
