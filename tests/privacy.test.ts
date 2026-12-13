@@ -106,7 +106,7 @@ describe("public privacy guarantees", () => {
     walk(cards);
     expect(map.pins).toHaveLength(1);
     expect(map.pins[0].jobCount).toBe(2);
-    expect(map.maxZoom).toBeLessThanOrEqual(15);
+    expect(map.maxZoom).toBeLessThanOrEqual(18);
 
     const pin = map.pins[0];
     const feet = distanceFeet(pin, { lat: LAT, lng: LNG });

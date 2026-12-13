@@ -29,6 +29,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           </span>
         </a>
         <a href="/admin">Queue</a>
+        <a href="/admin/reviews">Reviews</a>
         <a href="/admin/settings">Settings</a>
         <a href="/demo/widgets">Widget demo</a>
         <a href="/jobs">Public site</a>

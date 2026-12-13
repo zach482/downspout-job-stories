@@ -97,6 +97,9 @@
     .seo h3 { margin: 0.15rem 0; font-family: inherit; font-weight: 500; letter-spacing: -0.03em; font-size: 1.25rem; }
     .pin { background: transparent; border: 0; }
     .pin span { display: block; width: 18px; height: 18px; border-radius: 50% 50% 50% 0; background: var(--ds-cyan); border: 2px solid var(--ds-teal); transform: rotate(-45deg); box-shadow: 0 4px 10px rgba(9,62,82,.3); }
+    .cluster { background: transparent; border: 0; }
+    .cluster strong { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--ds-teal); color: #fff; font-size: 14px; }
+    .count { margin: 0 0 0.5rem; font-weight: 600; color: var(--ds-teal); }
   `;
 
   function api(path) {
@@ -331,6 +334,9 @@
     layout.className = "layout";
     var mapEl = document.createElement("div");
     mapEl.className = "map";
+    var count = document.createElement("p");
+    count.className = "count";
+    root.appendChild(count);
     root.appendChild(layout);
 
     var map;
@@ -358,31 +364,94 @@
       return leafletPromise;
     }
 
-    function draw(pins, maxZoom) {
-      markers.forEach(function (marker) {
-        marker.remove();
-      });
+    var pinCache = [];
+    var didFit = false;
+    function clearMarkers() {
+      markers.forEach(function (marker) { marker.remove(); });
       markers = [];
-      if (!map) return;
-      var icon = window.L.divIcon({
-        className: "pin",
-        html: "<span></span>",
-        iconSize: [18, 18],
-        iconAnchor: [9, 18],
-      });
-      pins.forEach(function (pin) {
-        var marker = window.L.marker([pin.lat, pin.lng], { icon: icon }).addTo(map);
-        marker.on("click", function () {
-          openDrawer(layout, pin, config);
+    }
+    function homesInView() {
+      if (!map) return pinCache.length;
+      var bounds = map.getBounds();
+      return pinCache.filter(function (pin) { return bounds.contains([pin.lat, pin.lng]); }).length;
+    }
+    function setCount() {
+      var node = root.querySelector(".count");
+      if (!node) return;
+      var n = homesInView();
+      node.textContent = n ? n + (n === 1 ? " home cleaned near you" : " homes cleaned near you") : "No homes in this view yet";
+    }
+    function renderClusters() {
+      if (!map || !window.L) return;
+      clearMarkers();
+      var zoom = map.getZoom();
+      var individual = zoom >= 15;
+      var radius = 56;
+      var groups = [];
+      if (individual) {
+        pinCache.forEach(function (pin) { groups.push({ lat: pin.lat, lng: pin.lng, pins: [pin] }); });
+      } else {
+        var used = {};
+        pinCache.forEach(function (pin, index) {
+          if (used[index]) return;
+          var group = [pin];
+          used[index] = true;
+          var point = map.latLngToContainerPoint([pin.lat, pin.lng]);
+          pinCache.forEach(function (other, otherIndex) {
+            if (used[otherIndex]) return;
+            var otherPoint = map.latLngToContainerPoint([other.lat, other.lng]);
+            var dx = point.x - otherPoint.x;
+            var dy = point.y - otherPoint.y;
+            if (dx * dx + dy * dy < radius * radius) {
+              group.push(other);
+              used[otherIndex] = true;
+            }
+          });
+          var lat = group.reduce(function (sum, item) { return sum + item.lat; }, 0) / group.length;
+          var lng = group.reduce(function (sum, item) { return sum + item.lng; }, 0) / group.length;
+          groups.push({ lat: lat, lng: lng, pins: group });
         });
-        markers.push(marker);
+      }
+      groups.forEach(function (group) {
+        if (group.pins.length === 1) {
+          var icon = window.L.divIcon({ className: "pin", html: "<span></span>", iconSize: [18, 18], iconAnchor: [9, 18] });
+          var marker = window.L.marker([group.lat, group.lng], { icon: icon }).addTo(map);
+          marker.on("click", function () { openDrawer(layout, group.pins[0], config); });
+          markers.push(marker);
+          return;
+        }
+        var clusterIcon = window.L.divIcon({
+          className: "cluster",
+          html: "<strong>" + group.pins.length + "</strong>",
+          iconSize: [44, 44],
+          iconAnchor: [22, 22],
+        });
+        var cluster = window.L.marker([group.lat, group.lng], { icon: clusterIcon }).addTo(map);
+        cluster.on("click", function () {
+          map.flyTo([group.lat, group.lng], Math.min(zoom + 2, config.maxZoom || 18), { duration: 0.7 });
+        });
+        markers.push(cluster);
       });
-      if (pins.length) {
+      setCount();
+    }
+    function draw(pins, maxZoom) {
+      pinCache = pins;
+      if (!map) return;
+      map.setMaxZoom(maxZoom);
+      renderClusters();
+      if (pins.length && !didFit) {
         var bounds = window.L.latLngBounds(pins.map(function (pin) { return [pin.lat, pin.lng]; }));
         map.invalidateSize();
-        map.fitBounds(bounds, { padding: [24, 24], maxZoom: Math.min(11, maxZoom) });
-      } else {
+        map.flyToBounds(bounds, { padding: [24, 24], maxZoom: Math.min(13, maxZoom), duration: 0.9 });
+        didFit = true;
+      } else if (!pins.length) {
         map.setView([41.58, -71.48], 9);
+      }
+      if (!lockTown && navigator.geolocation && !draw.located) {
+        draw.located = true;
+        navigator.geolocation.getCurrentPosition(function (position) {
+          map.flyTo([position.coords.latitude, position.coords.longitude], Math.min(13, maxZoom), { duration: 0.9 });
+        });
       }
     }
 
@@ -415,6 +484,7 @@
     }
 
     function refresh(payload) {
+      didFit = false;
       if (config.jobTypes) payload.jobTypes = config.jobTypes;
       Array.from(root.children).forEach(function (child) {
         if (child.classList && child.classList.contains("filters")) child.remove();
@@ -475,6 +545,7 @@
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
           }).addTo(map);
           map.on("focus", function () { map.scrollWheelZoom.enable(); });
+          map.on("zoomend moveend", function () { renderClusters(); });
         });
       })
       .then(load)
@@ -705,12 +776,63 @@
       });
   }
 
+  function mountFeatured(host) {
+    var root = shadow(host);
+    var town = host.getAttribute("data-town") || "";
+    var service = host.getAttribute("data-service") || "";
+    var config = { ctaUrl: "https://www.downspoutservices.com/quote", ctaLabel: "Get a Free Quote" };
+    api("/api/public/config").then(function (next) { config = next; }).catch(function () {});
+    var query = new URLSearchParams({ limit: "6", showcase: "1" });
+    if (town) query.set("town", town);
+    if (service) query.set("service", service);
+    api("/api/public/jobs?" + query.toString())
+      .then(function (data) {
+        var list = document.createElement("div");
+        list.className = "feed";
+        (data.jobs || []).forEach(function (job) {
+          api("/api/public/stories/" + encodeURIComponent(job.id)).then(function (payload) {
+            var story = payload.job;
+            var review = (story.reviews && story.reviews[0]) || null;
+            var article = document.createElement("article");
+            article.className = "post";
+            var photo = (story.photos && story.photos[0]) || null;
+            article.innerHTML =
+              (photo ? '<img class="cover" alt="' + esc(photo.alt || story.title) + '" src="' + esc(photo.url) + '">' : "") +
+              "<div class='pad'><h3>" +
+              esc(story.title) +
+              "</h3><div class='muted'>" +
+              esc((story.serviceLabels && story.serviceLabels[0]) || "") +
+              " · " +
+              esc(story.locationLabel) +
+              (story.completedLabel ? " · " + esc(story.completedLabel) : "") +
+              "</div>" +
+              stars(review && review.rating) +
+              "<p>" +
+              esc(story.description || story.excerpt || "") +
+              "</p>" +
+              (review ? "<blockquote class='review'><p>" + esc(review.text) + "</p><div class='muted'>" + esc(review.reviewerName) + " · Google</div></blockquote>" : "") +
+              '<a class="cta" href="' +
+              esc(config.ctaUrl) +
+              '">' +
+              esc(config.ctaLabel) +
+              "</a></div>";
+            list.appendChild(article);
+          }).catch(function () {});
+        });
+        root.appendChild(list);
+      })
+      .catch(function () {
+        root.innerHTML = '<p class="error">Featured projects could not be loaded.</p>';
+      });
+  }
+
   var mounts = {
     "ds-job-map": mountMap,
     "ds-neighborhood-widget": mountNeighborhood,
     "ds-job-carousel": mountCarousel,
     "ds-seo-jobs": mountSeo,
     "ds-town-feed": mountTownFeed,
+    "ds-featured-projects": mountFeatured,
   };
 
   function boot() {

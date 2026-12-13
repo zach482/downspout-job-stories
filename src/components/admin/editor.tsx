@@ -39,6 +39,8 @@ type Job = {
   hcpTags: string[];
   source: string;
   href: string;
+  summary?: string;
+  summaryStatus?: string;
   photos: Photo[];
   reviews: Array<Review & { id: string }>;
 };
@@ -47,6 +49,8 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
   const router = useRouter();
   const [title, setTitle] = useState(job.title);
   const [description, setDescription] = useState(job.description);
+  const [summary, setSummary] = useState(job.summary || "");
+  const [summaryStatus, setSummaryStatus] = useState(job.summaryStatus || "");
   const [neighborhood, setNeighborhood] = useState(job.neighborhood);
   const [labels, setLabels] = useState<string[]>(job.serviceLabels);
   const [showcase, setShowcase] = useState(job.isShowcase);
@@ -127,6 +131,45 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
           Description
           <textarea value={description} onChange={(event) => setDescription(event.target.value)} />
         </label>
+        <label>
+          Project summary {summaryStatus ? `(${summaryStatus})` : ""}
+          <textarea value={summary} onChange={(event) => setSummary(event.target.value)} />
+        </label>
+        <div className="actions">
+          <button
+            type="button"
+            className="ghost"
+            onClick={async () => {
+              const response = await fetch(`/api/admin/jobs/${job.id}/summary`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: "{}",
+              });
+              const body = await response.json();
+              if (body.job) {
+                setSummary(body.job.summary || "");
+                setSummaryStatus(body.job.summaryStatus || "draft");
+              }
+            }}
+          >
+            Generate summary
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={async () => {
+              const response = await fetch(`/api/admin/jobs/${job.id}/summary`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ approve: true, summary }),
+              });
+              const body = await response.json();
+              if (body.job) setSummaryStatus(body.job.summaryStatus || "approved");
+            }}
+          >
+            Approve summary
+          </button>
+        </div>
         <label>
           Neighborhood or village
           <input

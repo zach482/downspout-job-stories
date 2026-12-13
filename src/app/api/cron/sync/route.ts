@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { json } from "@/lib/http";
 import { ensureReady } from "@/lib/ready";
+import { syncGoogleReviews } from "@/lib/google-reviews";
 import { kickoffBackfill, latestSyncRun } from "@/lib/sync";
 
 export const runtime = "nodejs";
@@ -19,7 +20,17 @@ function authorized(req: Request): boolean {
 export async function POST(req: Request) {
   if (!authorized(req)) return json({ error: "Unauthorized" }, 401);
   await ensureReady();
-  const result = kickoffBackfill("cron");
+  const result = process.env.HOUSECALL_PRO_API_KEY ? kickoffBackfill("cron") : { ok: true, alreadyRunning: false };
   if (!result.ok) return json({ error: result.error }, 400);
-  return json({ started: !result.alreadyRunning, alreadyRunning: Boolean(result.alreadyRunning), run: latestSyncRun() });
+  const reviews = await syncGoogleReviews().catch((error: unknown) => ({
+    imported: 0,
+    source: "error",
+    error: error instanceof Error ? error.message : "Google sync failed",
+  }));
+  return json({
+    started: !result.alreadyRunning,
+    alreadyRunning: Boolean(result.alreadyRunning),
+    run: latestSyncRun(),
+    reviews,
+  });
 }

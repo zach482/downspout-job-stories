@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Script from "next/script";
+import { canonicalBase } from "@/lib/http";
+import { listPublicCards } from "@/lib/jobs";
+import { ensureReady } from "@/lib/ready";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +12,9 @@ export const metadata: Metadata = {
   description: "Live preview of the Downspout Services Webflow embed widgets.",
 };
 
-export default function WidgetDemoPage() {
+export default async function WidgetDemoPage() {
+  await ensureReady();
+  const stories = listPublicCards({ base: canonicalBase(), limit: 8 });
   return (
     <section className="section">
       <div className="wrap">
@@ -31,6 +36,15 @@ export default function WidgetDemoPage() {
             <code>#ds-job-map</code>
           </p>
           <div id="ds-job-map" />
+          <noscript>
+            <ul>
+              {stories.map((job) => (
+                <li key={job.id}>
+                  <a href={job.href}>{job.title}</a> — {job.locationLabel}. {job.excerpt}
+                </li>
+              ))}
+            </ul>
+          </noscript>
         </div>
 
         <div className="widget-slot">
@@ -47,6 +61,14 @@ export default function WidgetDemoPage() {
             <code>#ds-job-carousel</code>
           </p>
           <div id="ds-job-carousel" />
+        </div>
+
+        <div className="widget-slot">
+          <h2>Featured projects</h2>
+          <p className="help">
+            <code>#ds-featured-projects</code>
+          </p>
+          <div id="ds-featured-projects" />
         </div>
 
         <div className="widget-slot">

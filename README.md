@@ -58,7 +58,10 @@ See `.env.example`.
 | `HOUSECALL_PRO_WEBHOOK_SECRET` | Signing secret shown after you save the webhook URL. |
 | `GOOGLE_MAPS_API_KEY` | Optional. When set, embeds use Google Maps. Otherwise they use Leaflet and OpenStreetMap. |
 | `COMPANYCAM_API_TOKEN` | Optional CompanyCam bearer token. See below. |
-| `CRON_SECRET` | Bearer token for `POST /api/cron/sync`. |
+| `CRON_SECRET` | Bearer token for `POST /api/cron/sync`. The cron also syncs Google reviews. |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Business Profile OAuth. Requires Google’s API access approval. |
+| `GOOGLE_PLACES_API_KEY`, `GOOGLE_PLACE_ID` | Places API (New) fallback, up to five reviews. |
+| `XAI_API_KEY` | Optional Grok summaries. Without it, summaries use a template. |
 | `DATA_DIR` | SQLite database and local photos. Default `./data`. |
 | `SEED_DEMO_DATA` | `true` loads the Rhode Island sample on an empty database. `false` skips it. Development loads it when this is unset. |
 | `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Optional S3-compatible storage. Leave the bucket empty to keep files on disk. |
@@ -136,6 +139,28 @@ The map drawer includes a before/after slider when both photos exist, service ic
 Widget styles live in a shadow root, so they do not inherit or overwrite the Webflow stylesheet. Preview them on `/demo/widgets` before publishing the Webflow site.
 
 OpenStreetMap tiles are the default and need no key. Set `GOOGLE_MAPS_API_KEY` (HTTP-referrer restricted) to switch embeds to Google Maps.
+
+## Google reviews
+
+Two sources. Neither invents review text.
+
+**Business Profile (full list).** In Google Cloud, request access to the Business Profile APIs for the project before the reviews endpoint will answer. Then create an OAuth client with redirect `{APP_URL}/api/admin/google/callback`, set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, and use **Connect Google Business Profile** while signed in as zach@downspoutservices.com. The refresh token stays in the database. The hourly cron refreshes it and imports every review. Author names from this source are stored as a first name and last initial.
+
+**Places API (New), available immediately.** Set `GOOGLE_PLACES_API_KEY` and `GOOGLE_PLACE_ID`. Sync imports at most five reviews. The text and author name are stored exactly as Google sends them. Public pages link the author and the review, and show the word Google. Do not edit that text.
+
+Matching compares the reviewer’s initials with initials kept from Housecall Pro, and the review date with the job’s completed date (within 21 days). The full customer name is not stored, only initials and an HMAC. Suggestions wait in **Admin → Reviews** until someone confirms them. Unconfirmed reviews stay off job pages. Confirmed Google reviews are the only ones used in `Review` and `AggregateRating` JSON-LD.
+
+## Project summaries
+
+**Generate summary** on a job writes 2–4 sentences from the town, service, and notes. If `XAI_API_KEY` is set it uses the xAI Grok API (`XAI_MODEL`, default `grok-3`). Otherwise it uses a template. The result is a draft. **Approve summary** is what makes it the public description. Featured jobs (`#ds-featured-projects`) pair that story with its review and stars.
+
+## SEO on the new site
+
+Town and job pages are server-rendered with their own titles, descriptions, canonical URLs, Open Graph tags, breadcrumbs, and JSON-LD (`HomeAndConstructionBusiness`, `Service`, and review markup only when a real Google review is confirmed). `/sitemap.xml` lists those URLs and their photos.
+
+Widgets are JavaScript. Search engines will not see the shadow DOM. The new site should link to the server-rendered job pages, ideally under the marketing domain (`https://www.downspoutservices.com/jobs/warwick`) by reverse-proxying this app. A subdirectory on the main domain is the stronger SEO setup. A subdomain still works, but it does not share as much authority.
+
+Each widget mount on this app includes a `<noscript>` list of the same stories. The new site can also request `GET /api/public/fallback?town=warwick` or `?service=washing&featured=1` and place that HTML next to the embed.
 
 ## Embedding on the new Downspout site
 

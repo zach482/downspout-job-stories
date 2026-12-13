@@ -2,7 +2,9 @@ import crypto from "crypto";
 import { getDb } from "./db";
 import { deleteStoredObject } from "./storage";
 import { getSettings } from "./settings";
+import { confirmedReviewsForJobs } from "./google-reviews";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
+import { matchKeysFromCustomer } from "./review-match";
 import { completedStatus, mapServiceLabels, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
 import { townByZip } from "./towns";
@@ -34,6 +36,10 @@ export type JobRow = {
   slug: string;
   curated: number;
   source: string;
+  customer_initials: string;
+  customer_name_hash: string;
+  summary: string;
+  summary_status: string;
   created_at: string;
   updated_at: string;
 };
@@ -81,6 +87,9 @@ export type PublicReview = {
   text: string;
   ownerResponse: string;
   source: string;
+  authorUrl?: string;
+  reviewUrl?: string;
+  realGoogle?: boolean;
 };
 
 export type PublicCard = {
@@ -160,6 +169,8 @@ export type AdminJob = {
   curated: boolean;
   source: string;
   href: string;
+  summary: string;
+  summaryStatus: string;
   photos: AdminPhoto[];
   reviews: AdminReview[];
 };
@@ -182,6 +193,8 @@ export type MappedJob = {
   hcpJobType: string | null;
   hcpTags: string[];
   completed: boolean;
+  customerInitials: string;
+  customerNameHash: string;
 };
 
 function labelsOf(row: JobRow): string[] {
@@ -218,6 +231,7 @@ export function mapHcpJob(job: HcpJob): MappedJob | null {
   const lng = parseCoord(job.address?.longitude ?? job.address?.lng ?? job.longitude);
   const exactLat = lat != null && Math.abs(lat) <= 90 ? lat : null;
   const exactLng = lng != null && Math.abs(lng) <= 180 ? lng : null;
+  const keys = matchKeysFromCustomer(job.customer);
   return {
     hcpJobId: job.id,
     title,
@@ -240,6 +254,8 @@ export function mapHcpJob(job: HcpJob): MappedJob | null {
     hcpJobType,
     hcpTags,
     completed: completedStatus(job.work_status),
+    customerInitials: keys.initials,
+    customerNameHash: keys.nameHash,
   };
 }
 
@@ -291,6 +307,25 @@ function loadReviews(jobIds: string[]): Map<string, ReviewRow[]> {
   return grouped;
 }
 
+function combinedReviews(row: JobRow, reviews: ReviewRow[]): PublicReview[] {
+  const google = (confirmedReviewsForJobs([row.id]).get(row.id) || []).map((review) => ({
+    reviewerName: review.author_name,
+    rating: review.rating,
+    text: review.text,
+    ownerResponse: review.owner_reply,
+    source: "google",
+    authorUrl: review.author_uri || undefined,
+    reviewUrl: review.review_uri || undefined,
+    realGoogle: true as const,
+  }));
+  return [...google, ...reviews.map(toReview)];
+}
+
+function publicText(row: JobRow): string {
+  if (row.summary_status === "approved" && row.summary.trim()) return row.summary;
+  return row.description;
+}
+
 function toReview(row: ReviewRow): PublicReview {
   return {
     reviewerName: row.reviewer_name,
@@ -298,6 +333,7 @@ function toReview(row: ReviewRow): PublicReview {
     text: row.text,
     ownerResponse: row.owner_response,
     source: row.source,
+    realGoogle: false,
   };
 }
 
@@ -312,15 +348,16 @@ function coverOf(photos: PhotoRow[]): PhotoRow | null {
 }
 
 export function toPublicCard(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[], base: string): PublicCard {
-  const publicReviews = reviews.map(toReview);
+  const publicReviews = combinedReviews(row, reviews);
   const cover = coverOf(photos);
   const serviceLabels = labelsOf(row);
+  const text = publicText(row);
   return {
     id: row.id,
     slug: row.slug,
     href: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
     title: row.title,
-    excerpt: excerpt(row.description),
+    excerpt: excerpt(text),
     completedAt: row.completed_at,
     completedLabel: completedLabel(row.completed_at),
     town: row.town,
@@ -332,7 +369,7 @@ export function toPublicCard(row: JobRow, photos: PhotoRow[], reviews: ReviewRow
     serviceLabels,
     isShowcase: row.is_showcase === 1,
     coverUrl: cover ? mediaUrl(base, cover.id) : null,
-    coverAlt: cover?.alt || row.title,
+    coverAlt: cover?.alt || excerpt(text, 120) || row.title,
     rating: ratingOf(publicReviews),
     reviewCount: publicReviews.length,
   };
@@ -340,20 +377,21 @@ export function toPublicCard(row: JobRow, photos: PhotoRow[], reviews: ReviewRow
 
 export function toPublicJob(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[], base: string): PublicJob {
   const card = toPublicCard(row, photos, reviews, base);
+  const text = publicText(row);
   return {
     ...card,
-    description: row.description,
+    description: text,
     photos: photos.map((photo) => ({
       id: photo.id,
       url: mediaUrl(base, photo.id),
       isCover: photo.is_cover === 1,
       role: photo.role,
       sortOrder: photo.sort_order,
-      alt: photo.alt,
+      alt: row.summary_status === "approved" && row.summary.trim() ? excerpt(text, 140) : photo.alt,
       width: photo.width,
       height: photo.height,
     })),
-    reviews: reviews.map(toReview),
+    reviews: combinedReviews(row, reviews),
   };
 }
 
@@ -589,6 +627,8 @@ function toAdmin(row: JobRow, base: string): AdminJob {
     hcpJobId: row.hcp_job_id,
     title: row.title,
     description: row.description,
+    summary: row.summary || "",
+    summaryStatus: row.summary_status || "",
     completedAt: row.completed_at,
     completedLabel: completedLabel(row.completed_at),
     town: row.town,
@@ -723,6 +763,7 @@ export function upsertMappedJob(
       now,
       now,
     );
+    rememberCustomer(db, id, mapped);
     return { id, created: true, status };
   }
 
@@ -773,7 +814,30 @@ export function upsertMappedJob(
       existing.id,
     );
   }
+  rememberCustomer(db, existing.id, mapped);
   return { id: existing.id, created: false, status };
+}
+
+function rememberCustomer(db: ReturnType<typeof getDb>, id: string, mapped: MappedJob): void {
+  if (!mapped.customerInitials && !mapped.customerNameHash) return;
+  db.prepare(
+    `UPDATE jobs SET customer_initials = CASE WHEN ? != '' THEN ? ELSE customer_initials END,
+      customer_name_hash = CASE WHEN ? != '' THEN ? ELSE customer_name_hash END WHERE id = ?`,
+  ).run(mapped.customerInitials, mapped.customerInitials, mapped.customerNameHash, mapped.customerNameHash, id);
+}
+
+export function saveDraftSummary(id: string, text: string): void {
+  getDb()
+    .prepare(`UPDATE jobs SET summary = ?, summary_status = 'draft', updated_at = ? WHERE id = ?`)
+    .run(text.slice(0, 1200), new Date().toISOString(), id);
+}
+
+export function approveSummary(id: string): void {
+  const row = getDb().prepare(`SELECT summary FROM jobs WHERE id = ?`).get(id) as { summary: string } | undefined;
+  if (!row?.summary.trim()) throw new ValidationError("Write a summary before approving it.");
+  getDb()
+    .prepare(`UPDATE jobs SET summary_status = 'approved', description = ?, updated_at = ? WHERE id = ?`)
+    .run(row.summary, new Date().toISOString(), id);
 }
 
 export function unpublishByHcpId(hcpId: string): boolean {

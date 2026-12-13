@@ -28,6 +28,9 @@ type Props = {
   webhookConfigured: boolean;
   googleMapsConfigured: boolean;
   companyCamConfigured: boolean;
+  googleOauthConfigured: boolean;
+  googleConnected: boolean;
+  placesConfigured: boolean;
   appUrl: string;
   webhookUrl: string;
   towns: { slug: string; name: string }[];
@@ -86,6 +89,13 @@ export function SettingsPanel(props: Props) {
       setRunning(next.running);
       if (!next.running) window.clearInterval(timer);
     }, 2000);
+  }
+
+  async function syncGoogle() {
+    setMessage("");
+    const response = await fetch("/api/admin/google/sync", { method: "POST" });
+    const body = await response.json();
+    setMessage(response.ok ? `Imported ${body.imported || 0} Google reviews (${body.source}).` : body.error || "Google sync failed.");
   }
 
   async function pullCompanyCam() {
@@ -209,6 +219,29 @@ export function SettingsPanel(props: Props) {
           </p>
           <p className="help">
             Maps: {props.googleMapsConfigured ? "Google Maps key is set, so widgets use Google." : "Widgets use Leaflet and OpenStreetMap."}
+          </p>
+        </div>
+        <div className="side-card">
+          <h2>Google reviews</h2>
+          <p className="help">
+            Google Business Profile is the full review list. Google must approve Business Profile API access for the Cloud project before Connect works. Until then, set GOOGLE_PLACES_API_KEY and GOOGLE_PLACE_ID for the five most relevant Places reviews.
+          </p>
+          <p className="help">
+            {props.googleConnected ? "Google Business Profile is connected." : "Not connected."}{" "}
+            {props.placesConfigured ? "Places API fallback is configured." : "Places API fallback is not configured."}
+          </p>
+          {props.googleOauthConfigured ? (
+            <a className="button" href="/api/admin/google/start">
+              Connect Google Business Profile
+            </a>
+          ) : (
+            <p className="help">Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to enable the connect button.</p>
+          )}
+          <button className="ghost" type="button" onClick={syncGoogle}>
+            Sync Google reviews
+          </button>
+          <p>
+            <a href="/admin/reviews">Confirm suggested matches</a>
           </p>
         </div>
         <div className="side-card">

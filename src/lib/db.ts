@@ -121,8 +121,8 @@ function migrate(db: Database.Database): void {
   `);
 
   const defaults: Record<string, string> = {
-    privacy_offset_feet: "500",
-    max_zoom: "15",
+    privacy_offset_feet: "250",
+    max_zoom: "18",
     auto_publish: "false",
     cta_url: "https://www.downspoutservices.com",
     cta_label: "Get a Free Quote",
@@ -133,4 +133,38 @@ function migrate(db: Database.Database): void {
   });
   tx();
   db.prepare(`UPDATE settings SET value = 'Get a Free Quote' WHERE key = 'cta_label' AND value = 'Get a Free Estimate'`).run();
+  db.prepare(`UPDATE settings SET value = '250' WHERE key = 'privacy_offset_feet' AND value = '500'`).run();
+  db.prepare(`UPDATE settings SET value = '18' WHERE key = 'max_zoom' AND value = '15'`).run();
+  ensureColumn(db, "jobs", "customer_initials", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "customer_name_hash", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "summary", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "summary_status", "TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS google_reviews (
+      id TEXT PRIMARY KEY,
+      google_review_id TEXT NOT NULL UNIQUE,
+      source TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      author_uri TEXT NOT NULL DEFAULT '',
+      review_uri TEXT NOT NULL DEFAULT '',
+      rating INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      owner_reply TEXT NOT NULL DEFAULT '',
+      published_at TEXT,
+      match_status TEXT NOT NULL DEFAULT 'unmatched',
+      suggested_job_id TEXT,
+      job_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_google_reviews_job ON google_reviews(job_id);
+    CREATE INDEX IF NOT EXISTS idx_google_reviews_status ON google_reviews(match_status);
+  `);
+}
+
+function ensureColumn(db: Database.Database, table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some((item) => item.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }

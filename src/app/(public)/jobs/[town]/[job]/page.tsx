@@ -38,16 +38,40 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
   const pin = getPublishedPin(town, jobSlug);
   const settings = getSettings();
   const related = relatedJobs(story.townSlug, story.id, base, 3);
-  const reviews = story.reviews.map((review) => ({
+  const realReviews = story.reviews.filter((review) => review.realGoogle);
+  const reviews = realReviews.map((review) => ({
     "@type": "Review",
-    author: { "@type": "Person", name: review.reviewerName },
+    author: { "@type": "Person", name: review.reviewerName, url: review.authorUrl || undefined },
+    datePublished: undefined,
     reviewRating: { "@type": "Rating", ratingValue: String(review.rating), bestRating: "5" },
     reviewBody: review.text,
-    publisher: { "@type": "Organization", name: review.source === "facebook" ? "Facebook" : "Google" },
+    publisher: { "@type": "Organization", name: "Google" },
   }));
+  const aggregate =
+    realReviews.length > 0
+      ? {
+          "@type": "AggregateRating",
+          ratingValue: String(
+            Math.round((realReviews.reduce((sum, review) => sum + review.rating, 0) / realReviews.length) * 10) / 10,
+          ),
+          reviewCount: String(realReviews.length),
+          bestRating: "5",
+        }
+      : undefined;
 
   return (
     <section className="section">
+      <JsonLd
+        data={{
+          "@context": "https://schema.org",
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            { "@type": "ListItem", position: 1, name: "Jobs", item: `${base}/jobs` },
+            { "@type": "ListItem", position: 2, name: story.town, item: `${base}/jobs/${story.townSlug}` },
+            { "@type": "ListItem", position: 3, name: story.title, item: story.href },
+          ],
+        }}
+      />
       <JsonLd
         data={{
           "@context": "https://schema.org",
@@ -68,7 +92,8 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
             },
           },
           image: story.photos.map((photo) => photo.url),
-          review: reviews,
+          review: reviews.length ? reviews : undefined,
+          aggregateRating: aggregate,
         }}
       />
       <div className="wrap">
@@ -101,7 +126,9 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
                 <div className="stars">{"★".repeat(review.rating)}</div>
                 <p>{review.text}</p>
                 <div className="meta">
-                  {review.reviewerName} · {review.source === "facebook" ? "Facebook" : review.source === "google" ? "Google" : "Review"}
+                  {review.authorUrl ? <a href={review.authorUrl}>{review.reviewerName}</a> : review.reviewerName}
+                  {" · "}
+                  {review.realGoogle && review.reviewUrl ? <a href={review.reviewUrl}>Google</a> : review.source === "facebook" ? "Facebook" : review.source === "google" ? "Google" : "Review"}
                 </div>
                 {review.ownerResponse ? (
                   <div className="response">

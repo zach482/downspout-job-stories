@@ -2,7 +2,7 @@ import { COMPANY } from "./constants";
 
 export function localBusiness() {
   return {
-    "@type": "LocalBusiness",
+    "@type": ["HomeAndConstructionBusiness", "LocalBusiness"],
     name: COMPANY.name,
     url: COMPANY.website,
     telephone: COMPANY.phoneE164,

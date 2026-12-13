@@ -57,7 +57,8 @@ describe("deterministic coordinate fuzzing", () => {
   });
 
   it("caps zoom at 15 and refuses a zero-foot offset", () => {
-    expect(clampMaxZoom(18)).toBe(15);
+    expect(clampMaxZoom(18)).toBe(18);
+    expect(clampMaxZoom(21)).toBe(18);
     expect(clampMaxZoom(12)).toBe(12);
     expect(clampOffsetFeet(0)).toBe(200);
     expect(clampOffsetFeet(500)).toBe(500);
