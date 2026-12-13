@@ -49,6 +49,10 @@
     .compare .badge.after { left: auto; right: 0.7rem; }
     .compare .handle { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fff; pointer-events: none; }
     .compare input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; background: var(--ds-coast); }
+    .pair figure { margin: 0; position: relative; }
+    .pair img { width: 100%; height: 220px; object-fit: cover; display: block; }
+    .pair .badge { top: 0.45rem; left: 0.45rem; }
     .map { height: 560px; border-radius: var(--ds-radius-card); overflow: hidden; background: var(--ds-stone, #e7e2d8); border: 1px solid var(--ds-line); }
     .layout { display: grid; grid-template-columns: 1fr; position: relative; }
     .drawer { position: absolute; top: 0; right: 0; height: 100%; width: min(420px, 100%); background: var(--ds-paper); border-left: 1px solid var(--ds-line); box-shadow: -18px 0 44px -28px rgba(9,62,82,0.55); overflow: auto; z-index: 2000; }
@@ -199,7 +203,13 @@
     var review = (story.reviews && story.reviews[0]) || null;
     var primary = (story.serviceLabels && story.serviceLabels[0]) || "Project";
     var stage = "";
-    if (before && after) {
+    if (before && after && story.compareMode === "pair") {
+      stage =
+        '<div class="pair">' +
+        '<figure><img alt="' + esc(before.alt) + '" src="' + esc(before.url) + '"><span class="badge">Before</span></figure>' +
+        '<figure><img alt="' + esc(after.alt) + '" src="' + esc(after.url) + '"><span class="badge">After</span></figure>' +
+        "</div>";
+    } else if (before && after && story.compareMode !== "single") {
       stage =
         '<div class="compare" data-compare="1">' +
         '<img class="after" alt="' + esc(after.alt) + '" src="' + esc(after.url) + '">' +

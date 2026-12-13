@@ -40,6 +40,7 @@ export type JobRow = {
   customer_name_hash: string;
   summary: string;
   summary_status: string;
+  compare_mode: string;
   created_at: string;
   updated_at: string;
 };
@@ -118,6 +119,7 @@ export type PublicJob = PublicCard & {
   description: string;
   photos: PublicPhoto[];
   reviews: PublicReview[];
+  compareMode: "slider" | "pair" | "single";
 };
 
 export type MapPin = {
@@ -392,6 +394,7 @@ export function toPublicJob(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[
       height: photo.height,
     })),
     reviews: combinedReviews(row, reviews),
+    compareMode: row.compare_mode === "pair" ? "pair" : row.compare_mode === "single" ? "single" : "slider",
   };
 }
 

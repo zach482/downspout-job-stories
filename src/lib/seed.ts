@@ -1,9 +1,9 @@
 import crypto from "crypto";
-import sharp from "sharp";
+import { readFile } from "fs/promises";
+import path from "path";
 import { getDb } from "./db";
 import type { HcpJob } from "./hcp";
 import { deleteDemoJobs } from "./jobs";
-import { projectSvg } from "./seed-art";
 import { ingestHcpJob } from "./sync";
 
 type SeedReview = {
@@ -30,9 +30,81 @@ type SeedJob = {
   completedAt: string;
   status: "draft" | "published" | "hidden";
   showcase: boolean;
-  photos: Array<"before" | "after" | "general">;
   review?: SeedReview;
 };
+
+type SeedRole = "before" | "after" | "general";
+export type SeedCompare = "slider" | "pair" | "single";
+
+const SEED_ASSET_VERSION = "2";
+
+const PHOTO_SETS: Record<string, { file: string; role: SeedRole }[]> = {
+  "house-wash": [
+    { file: "house-wash-after.jpg", role: "after" },
+    { file: "house-wash-before.jpg", role: "before" },
+  ],
+  "roof-wash": [
+    { file: "roof-wash-after.jpg", role: "after" },
+    { file: "roof-wash-before.jpg", role: "before" },
+  ],
+  "gutter-cleaning": [
+    { file: "gutter-cleaning-after.jpg", role: "after" },
+    { file: "gutter-cleaning-before.jpg", role: "before" },
+  ],
+  pavers: [
+    { file: "pavers-after.jpg", role: "after" },
+    { file: "pavers-before.jpg", role: "before" },
+  ],
+  windows: [
+    { file: "windows-after.jpg", role: "after" },
+    { file: "windows-before.jpg", role: "before" },
+  ],
+  commercial: [
+    { file: "commercial-after.jpg", role: "after" },
+    { file: "commercial-before.jpg", role: "before" },
+  ],
+  "christmas-lights": [{ file: "christmas-lights.jpg", role: "general" }],
+  "gutter-guards": [{ file: "gutter-guards.jpg", role: "general" }],
+};
+
+export function seedVisualFor(job: { title: string; tags: string[]; jobType: string }): {
+  key: string;
+  compare: SeedCompare;
+  files: { file: string; role: SeedRole }[];
+} {
+  const title = job.title.toLowerCase();
+  const tags = job.tags.join(" ").toLowerCase();
+  const type = job.jobType.toLowerCase();
+  if (tags.includes("commercial") || title.includes("storefront")) {
+    return { key: "commercial", compare: "slider", files: PHOTO_SETS.commercial };
+  }
+  if (title.includes("christmas") || tags.includes("christmas") || type.includes("christmas")) {
+    return { key: "christmas-lights", compare: "single", files: PHOTO_SETS["christmas-lights"] };
+  }
+  if (title.includes("guard") || type.includes("guard")) {
+    return { key: "gutter-guards", compare: "single", files: PHOTO_SETS["gutter-guards"] };
+  }
+  if (type.includes("gutter install") || title.includes("gutter installation")) {
+    return { key: "gutter-guards", compare: "single", files: PHOTO_SETS["gutter-guards"] };
+  }
+  if (title.includes("gutter") || type.includes("gutter")) {
+    return { key: "gutter-cleaning", compare: "slider", files: PHOTO_SETS["gutter-cleaning"] };
+  }
+  if (title.includes("paver") || tags.includes("patio") || type.includes("paver")) {
+    return { key: "pavers", compare: "pair", files: PHOTO_SETS.pavers };
+  }
+  if (title.includes("window") || type.includes("window")) {
+    return { key: "windows", compare: "slider", files: PHOTO_SETS.windows };
+  }
+  if (title.includes("roof") || tags.includes("roof")) {
+    return { key: "roof-wash", compare: "slider", files: PHOTO_SETS["roof-wash"] };
+  }
+  return { key: "house-wash", compare: "slider", files: PHOTO_SETS["house-wash"] };
+}
+
+export function seedPhotoPlan() {
+  return JOBS.map((job) => ({ id: job.id, title: job.title, ...seedVisualFor(job) }));
+}
 
 const JOBS: SeedJob[] = [
   {
@@ -52,7 +124,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-09-18T15:10:00.000Z",
     status: "published",
     showcase: true,
-    photos: ["after", "before"],
     review: {
       name: "Megan T.",
       rating: 5,
@@ -78,7 +149,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-08-02T17:40:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before", "general"],
   },
   {
     id: "seed_warwick_gutter",
@@ -97,7 +167,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-11-06T16:05:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before"],
   },
   {
     id: "seed_warwick_windows",
@@ -116,7 +185,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-11-06T18:20:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before"],
     review: {
       name: "Andre P.",
       rating: 5,
@@ -142,7 +210,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-06-21T19:00:00.000Z",
     status: "published",
     showcase: true,
-    photos: ["after", "before"],
     review: {
       name: "Lina C.",
       rating: 5,
@@ -168,7 +235,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-05-14T14:30:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "general"],
   },
   {
     id: "seed_providence_east",
@@ -187,7 +253,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-07-09T15:45:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before"],
   },
   {
     id: "seed_providence_hill",
@@ -206,7 +271,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-04-11T13:15:00.000Z",
     status: "published",
     showcase: true,
-    photos: ["after", "before"],
     review: {
       name: "Chris D.",
       rating: 5,
@@ -232,7 +296,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-11-20T21:10:00.000Z",
     status: "published",
     showcase: true,
-    photos: ["general", "general"],
     review: {
       name: "Priya S.",
       rating: 5,
@@ -258,7 +321,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-11-02T16:40:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["before", "after"],
   },
   {
     id: "seed_narr_roof",
@@ -277,7 +339,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-09-03T14:55:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before"],
     review: {
       name: "Helen M.",
       rating: 5,
@@ -303,7 +364,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-05-28T18:05:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before"],
   },
   {
     id: "seed_eg_windows",
@@ -322,7 +382,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-10-01T15:25:00.000Z",
     status: "published",
     showcase: true,
-    photos: ["after", "before"],
     review: {
       name: "Jonah R.",
       rating: 5,
@@ -348,7 +407,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-03-19T17:10:00.000Z",
     status: "published",
     showcase: false,
-    photos: ["after", "before"],
   },
   {
     id: "seed_newport_house",
@@ -367,7 +425,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-08-22T16:50:00.000Z",
     status: "published",
     showcase: true,
-    photos: ["after", "before", "general"],
     review: {
       name: "Claire B.",
       rating: 5,
@@ -393,7 +450,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-01-08T15:00:00.000Z",
     status: "draft",
     showcase: false,
-    photos: ["general", "before"],
   },
   {
     id: "seed_cranston_siding",
@@ -412,7 +468,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-10-16T18:35:00.000Z",
     status: "draft",
     showcase: false,
-    photos: ["before", "after"],
   },
   {
     id: "seed_providence_windows",
@@ -431,7 +486,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-09-29T14:20:00.000Z",
     status: "draft",
     showcase: false,
-    photos: ["after", "before"],
   },
   {
     id: "seed_warwick_paver_draft",
@@ -450,7 +504,6 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-10-22T17:55:00.000Z",
     status: "draft",
     showcase: false,
-    photos: ["before", "after"],
   },
   {
     id: "seed_wg_roof",
@@ -469,21 +522,8 @@ const JOBS: SeedJob[] = [
     completedAt: "2026-09-12T15:35:00.000Z",
     status: "hidden",
     showcase: false,
-    photos: ["after", "before"],
   },
 ];
-
-async function rasterize(svg: string): Promise<Buffer> {
-  try {
-    return await sharp(Buffer.from(svg)).jpeg({ quality: 82 }).toBuffer();
-  } catch {
-    return sharp({
-      create: { width: 1200, height: 800, channels: 3, background: "#003b4b" },
-    })
-      .jpeg()
-      .toBuffer();
-  }
-}
 
 function shouldAutoSeed(): boolean {
   if (process.env.DISABLE_AUTO_SEED === "1") return false;
@@ -499,6 +539,7 @@ export async function seedDemo(): Promise<number> {
   if (existing.c > 0) return 0;
 
   for (const job of JOBS) {
+    const visual = seedVisualFor(job);
     const hcp: HcpJob = {
       id: job.id,
       description: job.description,
@@ -514,27 +555,25 @@ export async function seedDemo(): Promise<number> {
       },
       tags: job.tags,
       job_fields: { job_type: { name: job.jobType } },
-      attachments: job.photos.map((role, index) => ({
+      attachments: visual.files.map((asset, index) => ({
         id: `${job.id}_photo_${index}`,
-        file_name: role === "general" ? `detail-${index + 1}.jpg` : `${role}.jpg`,
-        url: `seed:${role}:${index}`,
+        file_name: asset.role === "general" ? "project.jpg" : `${asset.role}.jpg`,
+        url: `seed-file:${asset.file}`,
         file_type: "image/jpeg",
       })),
     };
     const result = await ingestHcpJob(hcp, {
       source: "seed",
       download: async (url) => {
-        const role = url.split(":")[1];
-        const safeRole = role === "before" || role === "after" || role === "general" ? role : "general";
-        const svg = projectSvg({ service: job.title.replace(/ in .+$/, ""), town: job.town, role: safeRole });
-        const body = await rasterize(svg);
+        const file = path.basename(url.slice("seed-file:".length));
+        const body = await readFile(path.join(process.cwd(), "public", "seed-photos", file));
         return { body, contentType: "image/jpeg" };
       },
     });
     const curated = job.status === "draft" ? 0 : 1;
     db.prepare(
-      `UPDATE jobs SET title = ?, description = ?, neighborhood = ?, status = ?, is_showcase = ?, curated = ? WHERE id = ?`,
-    ).run(job.title, job.description, job.neighborhood, job.status, job.showcase ? 1 : 0, curated, result.id);
+      `UPDATE jobs SET title = ?, description = ?, neighborhood = ?, status = ?, is_showcase = ?, curated = ?, compare_mode = ? WHERE id = ?`,
+    ).run(job.title, job.description, job.neighborhood, job.status, job.showcase ? 1 : 0, curated, visual.compare, result.id);
 
     if (job.review && result.id) {
       const now = new Date().toISOString();
@@ -557,11 +596,31 @@ export async function seedDemo(): Promise<number> {
   return JOBS.length;
 }
 
+function seedAssetVersion(): string {
+  const row = getDb().prepare(`SELECT value FROM settings WHERE key = 'seed_asset_version'`).get() as { value: string } | undefined;
+  return row?.value || "";
+}
+
+function rememberSeedAssets(): void {
+  getDb()
+    .prepare(`INSERT INTO settings (key, value) VALUES ('seed_asset_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+    .run(SEED_ASSET_VERSION);
+}
+
 export async function seedIfEmpty(): Promise<void> {
   const db = getDb();
   if (!shouldAutoSeed()) return;
-  const row = db.prepare(`SELECT COUNT(*) AS c FROM jobs`).get() as { c: number };
-  if (row.c === 0) await seedDemo();
+  const total = db.prepare(`SELECT COUNT(*) AS c FROM jobs`).get() as { c: number };
+  const seeded = db.prepare(`SELECT COUNT(*) AS c FROM jobs WHERE source = 'seed'`).get() as { c: number };
+  if (total.c === 0) {
+    await seedDemo();
+    rememberSeedAssets();
+    return;
+  }
+  if (seeded.c > 0 && seedAssetVersion() !== SEED_ASSET_VERSION) {
+    await clearAndSeed();
+    rememberSeedAssets();
+  }
 }
 
 export async function clearAndSeed(): Promise<number> {

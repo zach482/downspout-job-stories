@@ -119,7 +119,7 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
               {story.completedLabel ? ` · ${story.completedLabel}` : ""}
               {story.rating ? ` · ${story.rating} star review` : ""}
             </p>
-            <Gallery photos={story.photos} />
+            <Gallery photos={story.photos} compareMode={story.compareMode} />
             <p style={{ fontSize: "1.05rem" }}>{story.description}</p>
             {story.reviews.map((review) => (
               <blockquote className="review" key={review.reviewerName + review.text.slice(0, 12)}>

@@ -57,6 +57,7 @@ export default async function QueuePage({
                 {job.completedLabel ? ` · ${job.completedLabel}` : ""}
               </div>
               <div className="label-row" style={{ marginTop: 6 }}>
+                {job.source === "seed" ? <span className="chip">Example</span> : null}
                 {job.serviceLabels.slice(0, 3).map((label) => (
                   <span className="chip" key={label}>
                     {label}

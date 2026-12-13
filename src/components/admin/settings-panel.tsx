@@ -110,10 +110,10 @@ export function SettingsPanel(props: Props) {
   }
 
   async function removeDemo() {
-    if (!window.confirm("Remove the Rhode Island sample stories?")) return;
+    if (!window.confirm("Remove the example stories? Real Housecall Pro jobs stay.")) return;
     const response = await fetch("/api/admin/settings", { method: "DELETE" });
     const body = await response.json();
-    setMessage(response.ok ? `Removed ${body.removed} demo jobs.` : "Could not remove demo jobs.");
+    setMessage(response.ok ? `Removed ${body.removed} example stories.` : "Could not remove the example stories.");
   }
 
   async function copySnippet() {
@@ -201,8 +201,11 @@ export function SettingsPanel(props: Props) {
             <code>npm run sync -- --sample 50</code>
           </p>
           <button className="danger" type="button" onClick={removeDemo}>
-            Remove demo jobs
+            Remove example stories
           </button>
+          <p className="help">
+            Example stories are marked in the queue. They use the sample photos in public/seed-photos and are meant to come out once Housecall Pro and CompanyCam photos are in.
+          </p>
         </div>
         <div className="side-card">
           <h2>Webhook</h2>

@@ -10,7 +10,7 @@ type Photo = {
   isCover: boolean;
 };
 
-export function Gallery({ photos }: { photos: Photo[] }) {
+export function Gallery({ photos, compareMode = "slider" }: { photos: Photo[]; compareMode?: "slider" | "pair" | "single" }) {
   const initial = photos.find((photo) => photo.isCover)?.id || photos[0]?.id;
   const [activeId, setActiveId] = useState(initial);
   const active = photos.find((photo) => photo.id === activeId) || photos[0];
@@ -18,7 +18,21 @@ export function Gallery({ photos }: { photos: Photo[] }) {
   const after = useMemo(() => photos.find((photo) => photo.role === "after"), [photos]);
   const [split, setSplit] = useState(56);
   if (!active) return null;
-  if (before && after) {
+  if (before && after && compareMode === "pair") {
+    return (
+      <div className="gallery pair">
+        <figure>
+          <img src={before.url} alt={before.alt} />
+          <span className="badge">Before</span>
+        </figure>
+        <figure>
+          <img src={after.url} alt={after.alt} />
+          <span className="badge">After</span>
+        </figure>
+      </div>
+    );
+  }
+  if (before && after && compareMode !== "single") {
     return (
       <div className="gallery">
         <div className="compare">

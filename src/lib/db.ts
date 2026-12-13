@@ -139,6 +139,7 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "jobs", "customer_name_hash", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "jobs", "summary", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "jobs", "summary_status", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "compare_mode", "TEXT NOT NULL DEFAULT 'slider'");
   db.exec(`
     CREATE TABLE IF NOT EXISTS google_reviews (
       id TEXT PRIMARY KEY,

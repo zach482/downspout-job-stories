@@ -237,8 +237,13 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
       <div>
         <div className="side-card">
           <p className="meta">
-            {job.hcpJobType || "Job"} · {job.source} · {job.status}
+            {job.hcpJobType || "Job"} · {job.source === "seed" ? "Example" : job.source} · {job.status}
           </p>
+          {job.source === "seed" ? (
+            <p className="help">
+              Example story, using the sample photos. Remove these from Settings once real Housecall Pro and CompanyCam photos are in.
+            </p>
+          ) : null}
           <p className="help">Tags from Housecall Pro: {job.hcpTags.join(", ") || "none"}</p>
           <label>
             <input type="checkbox" checked={showcase} onChange={(event) => setShowcase(event.target.checked)} /> Featured
