@@ -29,6 +29,7 @@ export default async function SettingsPage() {
         hcpConfigured={Boolean(process.env.HOUSECALL_PRO_API_KEY)}
         webhookConfigured={Boolean(process.env.HOUSECALL_PRO_WEBHOOK_SECRET)}
         googleMapsConfigured={Boolean(process.env.GOOGLE_MAPS_API_KEY)}
+        companyCamConfigured={Boolean(process.env.COMPANYCAM_API_TOKEN)}
         appUrl={appUrl}
         webhookUrl={`${appUrl}/api/webhooks/housecallpro`}
         towns={listTowns()}

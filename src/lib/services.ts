@@ -79,12 +79,41 @@ export function primaryService(labels: string[]): string {
   return core || labels[0] || "Exterior service";
 }
 
+export type JobTypeFilter = {
+  slug: string;
+  label: string;
+  icon: string;
+  matches: string[];
+};
+
+/** Filter chips for the real Downspout Housecall Pro job types. */
+export const JOB_TYPE_FILTERS: JobTypeFilter[] = [
+  { slug: "washing", label: "Washing", icon: "wash", matches: ["pressure-washing", "roof-wash", "house-wash", "siding-wash"] },
+  { slug: "gutter-clean", label: "Gutter Clean", icon: "gutter", matches: ["gutter-cleaning"] },
+  { slug: "gutter-install", label: "Gutter Install", icon: "gutter", matches: ["gutter-installation"] },
+  { slug: "gutter-guard", label: "Gutter Guards", icon: "guard", matches: ["gutter-guard-installation"] },
+  { slug: "christmas-light-install", label: "Light Install", icon: "lights", matches: ["christmas-light-installation"] },
+  { slug: "christmas-light-takedown", label: "Light Takedown", icon: "takedown", matches: ["christmas-light-takedown"] },
+  { slug: "window-cleaning", label: "Windows", icon: "window", matches: ["window-cleaning"] },
+  { slug: "paver-clean", label: "Paver Clean", icon: "paver", matches: ["paver-cleaning", "patio-cleaning"] },
+  { slug: "paver-seal", label: "Paver Seal", icon: "seal", matches: ["paver-sealing"] },
+];
+
 export function serviceSlug(label: string): string {
   return label
     .toLowerCase()
     .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+export function serviceMatches(labels: string[], service: string | undefined): boolean {
+  if (!service) return true;
+  const want = serviceSlug(service);
+  const slugs = labels.map((label) => serviceSlug(label));
+  if (slugs.includes(want)) return true;
+  const group = JOB_TYPE_FILTERS.find((item) => item.slug === want);
+  return Boolean(group && group.matches.some((slug) => slugs.includes(slug)));
 }
 
 export function completedStatus(workStatus: string | null | undefined): boolean {

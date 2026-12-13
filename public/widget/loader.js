@@ -3,6 +3,7 @@
    <div id="ds-job-map" data-town="warwick" data-service="roof-wash"></div>
    <div id="ds-neighborhood-widget"></div>
    <div id="ds-job-carousel"></div>
+   <div id="ds-town-feed" data-town="warwick"></div>
    <div id="ds-seo-jobs"></div>
    <script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
 */
@@ -20,8 +21,15 @@
     button, input { font: inherit; color: inherit; }
     a { color: #007b9e; }
     .bar, .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0 0 0.7rem; }
-    .chip { border: 1px solid #d5e2e8; background: #fff; border-radius: 999px; padding: 0.32rem 0.7rem; cursor: pointer; }
+    .chip { display: inline-flex; align-items: center; gap: 0.35rem; border: 1px solid #d5e2e8; background: #fff; border-radius: 999px; padding: 0.32rem 0.7rem; cursor: pointer; color: #003b4b; }
     .chip.on { background: #003b4b; color: #fff; border-color: #003b4b; }
+    .ico { width: 16px; height: 16px; display: inline-block; vertical-align: -3px; }
+    .chip .ico, .avatar .ico { width: 16px; height: 16px; display: block; }
+    .compare { position: relative; height: 260px; background: #022833; overflow: hidden; }
+    .compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .compare .badge.after { left: auto; right: 0.7rem; }
+    .compare .handle { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fff; pointer-events: none; }
+    .compare input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
     .map { height: 560px; border-radius: 18px; overflow: hidden; background: #d7e8ee; }
     .layout { display: grid; grid-template-columns: 1fr; position: relative; }
     .drawer { position: absolute; top: 0; right: 0; height: 100%; width: min(420px, 100%); background: #fff; box-shadow: -16px 0 40px rgba(2,40,51,0.16); overflow: auto; z-index: 2000; }
@@ -35,7 +43,16 @@
     .thumbs button { border: 2px solid transparent; padding: 0; border-radius: 8px; background: none; cursor: pointer; }
     .thumbs img { width: 72px; height: 54px; object-fit: cover; display: block; border-radius: 6px; }
     .stars { color: #e2a100; letter-spacing: 0.08em; }
-    .cta { display: inline-flex; margin-top: 0.8rem; background: #00b2e2; color: #022833; text-decoration: none; font-weight: 700; border-radius: 999px; padding: 0.7rem 1rem; }
+    .cta { display: flex; justify-content: center; margin-top: 0.9rem; background: #00b2e2; color: #022833; text-decoration: none; font-weight: 750; border-radius: 999px; padding: 0.8rem 1rem; }
+    .stars .dim { color: #d5dde2; }
+    .feed { display: grid; gap: 0.8rem; }
+    .post { background: #fff; border: 1px solid #d5e2e8; border-radius: 16px; overflow: hidden; }
+    .post header { display: flex; gap: 0.7rem; align-items: center; padding: 0.75rem 0.9rem 0.4rem; }
+    .avatar { width: 38px; height: 38px; border-radius: 50%; background: #003b4b; color: #00b2e2; display: grid; place-items: center; flex: none; }
+    .avatar .ico { width: 18px; height: 18px; }
+    .post h3 { margin: 0; font-size: 1rem; }
+    .post img.cover { width: 100%; height: 210px; object-fit: cover; display: block; }
+    .post .pad { padding: 0.7rem 0.9rem 0.9rem; }
     .drawer-top { display: flex; justify-content: flex-end; padding: 0.55rem 0.7rem; position: sticky; top: 0; background: #fff; z-index: 3; border-bottom: 1px solid #d5e2e8; }
     .close { border: 0; background: #003b4b; color: #fff; border-radius: 999px; padding: 0.35rem 0.75rem; cursor: pointer; }
     .review { background: #e7f6fb; border-radius: 12px; padding: 0.7rem 0.8rem; margin-top: 0.7rem; }
@@ -71,8 +88,22 @@
 
   function stars(rating) {
     if (!rating) return "";
-    var n = Math.max(1, Math.min(5, Math.round(rating)));
-    return '<span class="stars" aria-label="' + n + ' star review">' + "★★★★★".slice(0, n) + "</span>";
+    var n = Math.max(0, Math.min(5, Math.round(rating)));
+    return '<span class="stars" aria-label="' + n + " out of 5 stars\">" + "★★★★★".slice(0, n) + '<span class="dim">' + "★★★★★".slice(n) + "</span></span>";
+  }
+
+  function iconSvg(name) {
+    var paths = {
+      wash: '<path d="M12 3c2 3 6 5 6 9a6 6 0 0 1-12 0c0-4 4-6 6-9z" fill="#00b2e2"/>',
+      gutter: '<path d="M3 6h18v3H3zM5 9v8h3V9M16 9v8h3V9" fill="#00b2e2"/>',
+      guard: '<path d="M4 8h16v3H4zM6 11l2 8h2l-1-8M14 11l1 8h2l-2-8" fill="#00b2e2"/>',
+      lights: '<path d="M4 8c4 3 12-3 16 2" fill="none" stroke="#00b2e2" stroke-width="2"/><circle cx="7" cy="10" r="1.4" fill="#fff"/><circle cx="12" cy="8" r="1.4" fill="#fff"/><circle cx="17" cy="11" r="1.4" fill="#fff"/>',
+      takedown: '<path d="M5 7h14M8 7l1 12h6l1-12" fill="none" stroke="#00b2e2" stroke-width="2"/>',
+      window: '<rect x="5" y="4" width="14" height="16" rx="1" fill="none" stroke="#00b2e2" stroke-width="2"/><path d="M12 4v16M5 12h14" stroke="#00b2e2"/>',
+      paver: '<path d="M3 14h7v6H3zM12 14h9v6h-9zM3 6h18v6H3z" fill="#00b2e2"/>',
+      seal: '<path d="M12 3l7 3v6c0 5-3 7-7 9-4-2-7-4-7-9V6z" fill="#00b2e2"/>',
+    };
+    return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || paths.wash) + "</svg>";
   }
 
   function esc(value) {
@@ -111,9 +142,18 @@
       });
     }
     if (!lockService) {
+      var types = payload.jobTypes && payload.jobTypes.length ? payload.jobTypes : payload.services || [];
       add("All services", "service", "", !state.service);
-      (payload.services || []).forEach(function (service) {
-        add(service.label, "service", service.slug, state.service === service.slug);
+      types.forEach(function (service) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "chip" + (state.service === service.slug ? " on" : "");
+        button.innerHTML = (service.icon ? iconSvg(service.icon) : "") + "<span>" + esc(service.label) + "</span>";
+        button.addEventListener("click", function () {
+          state.service = service.slug;
+          onChange();
+        });
+        bar.appendChild(button);
       });
     }
     root.appendChild(bar);
@@ -126,27 +166,50 @@
   }
 
   function renderStory(drawer, story, config) {
-    var photo = (story.photos && story.photos[0]) || null;
+    var photos = story.photos || [];
+    var before = null;
+    var after = null;
+    photos.forEach(function (photo) {
+      if (photo.role === "before" && !before) before = photo;
+      if (photo.role === "after" && !after) after = photo;
+    });
     var review = (story.reviews && story.reviews[0]) || null;
+    var primary = (story.serviceLabels && story.serviceLabels[0]) || "Project";
+    var stage = "";
+    if (before && after) {
+      stage =
+        '<div class="compare" data-compare="1">' +
+        '<img class="after" alt="' + esc(after.alt) + '" src="' + esc(after.url) + '">' +
+        '<img class="before" alt="' + esc(before.alt) + '" src="' + esc(before.url) + '" style="clip-path:inset(0 44% 0 0)">' +
+        '<span class="badge">Before</span><span class="badge after">After</span>' +
+        '<span class="handle" style="left:56%"></span>' +
+        '<input type="range" min="8" max="92" value="56" aria-label="Before and after comparison">' +
+        "</div>";
+    } else if (photos[0]) {
+      stage =
+        '<div class="stage"><img alt="' + esc(photos[0].alt) + '" src="' + esc(photos[0].url) + '"><span class="badge">' +
+        roleLabel(photos[0].role) +
+        "</span></div>";
+    }
     drawer.innerHTML =
       '<div class="drawer-top"><button class="close" type="button">Close</button></div>' +
-      (photo
-        ? '<div class="stage"><img alt="' + esc(photo.alt) + '" src="' + esc(photo.url) + '"><span class="badge">' +
-          roleLabel(photo.role) +
-          "</span></div>"
-        : "") +
-      '<div class="thumbs"></div><div class="pad"><h3>' +
+      stage +
+      '<div class="pad"><div class="muted">' +
+      iconSvg(iconForLabel(primary)) +
+      " " +
+      esc(primary) +
+      "</div><h3>" +
       esc(story.title) +
-      '</h3><div class="muted">' +
+      "</h3><div>" +
+      stars(review && review.rating) +
+      '</div><div class="muted">' +
       esc(story.locationLabel) +
       (story.completedLabel ? " · " + esc(story.completedLabel) : "") +
       "</div><p>" +
       esc(story.description || story.excerpt || "") +
       "</p>" +
       (review
-        ? '<div class="review">' +
-          stars(review.rating) +
-          "<p>" +
+        ? '<div class="review"><p>' +
           esc(review.text) +
           '</p><div class="muted">' +
           esc(review.reviewerName) +
@@ -157,26 +220,32 @@
           "</div>"
         : "") +
       '<a class="cta" href="' +
-      esc(config.ctaUrl) +
+      esc(config.ctaUrl || "https://www.downspoutservices.com") +
       '">' +
-      esc(config.ctaLabel) +
+      esc(config.ctaLabel || "Get a Free Estimate") +
       "</a></div>";
-    var thumbs = drawer.querySelector(".thumbs");
-    (story.photos || []).forEach(function (item) {
-      var button = document.createElement("button");
-      button.type = "button";
-      button.innerHTML = '<img alt="" src="' + esc(item.url) + '">';
-      button.addEventListener("click", function () {
-        var image = drawer.querySelector(".stage img");
-        var badge = drawer.querySelector(".badge");
-        if (image) {
-          image.src = item.url;
-          image.alt = item.alt || "";
-        }
-        if (badge) badge.textContent = roleLabel(item.role);
+    var range = drawer.querySelector(".compare input");
+    if (range) {
+      range.addEventListener("input", function () {
+        var value = Number(range.value);
+        var beforeImage = drawer.querySelector(".compare .before");
+        var handle = drawer.querySelector(".compare .handle");
+        if (beforeImage) beforeImage.style.clipPath = "inset(0 " + (100 - value) + "% 0 0)";
+        if (handle) handle.style.left = value + "%";
       });
-      thumbs.appendChild(button);
-    });
+    }
+  }
+
+  function iconForLabel(label) {
+    var value = String(label || "").toLowerCase();
+    if (value.indexOf("takedown") >= 0) return "takedown";
+    if (value.indexOf("light") >= 0) return "lights";
+    if (value.indexOf("guard") >= 0) return "guard";
+    if (value.indexOf("gutter") >= 0) return "gutter";
+    if (value.indexOf("window") >= 0) return "window";
+    if (value.indexOf("seal") >= 0) return "seal";
+    if (value.indexOf("paver") >= 0 || value.indexOf("patio") >= 0) return "paver";
+    return "wash";
   }
 
   function openDrawer(layout, pin, config) {
@@ -326,6 +395,7 @@
     }
 
     function refresh(payload) {
+      if (config.jobTypes) payload.jobTypes = config.jobTypes;
       Array.from(root.children).forEach(function (child) {
         if (child.classList && child.classList.contains("filters")) child.remove();
       });
@@ -528,11 +598,99 @@
       });
   }
 
+  function mountTownFeed(host) {
+    var root = shadow(host);
+    var town = host.getAttribute("data-town") || "";
+    var service = host.getAttribute("data-service") || "";
+    var config = { ctaUrl: "https://www.downspoutservices.com", ctaLabel: "Get a Free Estimate", jobTypes: [] };
+    function load(nextTown) {
+      var query = new URLSearchParams({ limit: "8" });
+      if (nextTown) query.set("town", nextTown);
+      if (service) query.set("service", service);
+      api("/api/public/jobs?" + query.toString())
+        .then(function (data) {
+          var existing = root.querySelector(".feed");
+          if (existing) existing.remove();
+          var feed = document.createElement("div");
+          feed.className = "feed";
+          var heading = document.createElement("h3");
+          heading.textContent = nextTown ? "Recent jobs in " + nextTown.replace(/-/g, " ") : "Recent jobs";
+          heading.style.margin = "0 0 0.2rem";
+          heading.style.textTransform = "capitalize";
+          feed.appendChild(heading);
+          (data.jobs || []).forEach(function (job) {
+            var article = document.createElement("article");
+            article.className = "post";
+            var label = (job.serviceLabels && job.serviceLabels[0]) || "Project";
+            article.innerHTML =
+              "<header><span class='avatar'>" +
+              iconSvg(iconForLabel(label)) +
+              "</span><div><h3>" +
+              esc(job.title) +
+              "</h3><div class='muted'>" +
+              esc(job.locationLabel) +
+              (job.completedLabel ? " · " + esc(job.completedLabel) : "") +
+              "</div></div></header>" +
+              (job.coverUrl ? '<img class="cover" alt="' + esc(job.coverAlt || "") + '" src="' + esc(job.coverUrl) + '">' : "") +
+              "<div class='pad'>" +
+              stars(job.rating) +
+              "<p>" +
+              esc(job.excerpt || "") +
+              '</p><a class="cta" href="' +
+              esc(config.ctaUrl) +
+              '">' +
+              esc(config.ctaLabel) +
+              "</a></div>";
+            feed.appendChild(article);
+          });
+          if (!(data.jobs || []).length) {
+            var empty = document.createElement("p");
+            empty.className = "empty";
+            empty.textContent = "No published jobs in this town yet.";
+            feed.appendChild(empty);
+          }
+          root.appendChild(feed);
+        })
+        .catch(function () {
+          root.innerHTML += '<p class="error">The town feed could not be loaded.</p>';
+        });
+    }
+    api("/api/public/config")
+      .then(function (next) {
+        config = next;
+        if (!town && next) {
+          return api("/api/public/map").then(function (payload) {
+            var bar = document.createElement("div");
+            bar.className = "filters";
+            (payload.towns || []).forEach(function (item, index) {
+              var button = document.createElement("button");
+              button.type = "button";
+              button.className = "chip" + (index === 0 ? " on" : "");
+              button.textContent = item.name;
+              button.addEventListener("click", function () {
+                bar.querySelectorAll(".chip").forEach(function (chip) { chip.classList.remove("on"); });
+                button.classList.add("on");
+                load(item.slug);
+              });
+              bar.appendChild(button);
+            });
+            root.appendChild(bar);
+            load((payload.towns && payload.towns[0] && payload.towns[0].slug) || "");
+          });
+        }
+        load(town);
+      })
+      .catch(function () {
+        load(town);
+      });
+  }
+
   var mounts = {
     "ds-job-map": mountMap,
     "ds-neighborhood-widget": mountNeighborhood,
     "ds-job-carousel": mountCarousel,
     "ds-seo-jobs": mountSeo,
+    "ds-town-feed": mountTownFeed,
   };
 
   function boot() {

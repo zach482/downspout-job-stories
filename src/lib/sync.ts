@@ -69,7 +69,7 @@ export function syncInProgress(): boolean {
   return active !== null;
 }
 
-export function kickoffBackfill(trigger: "admin" | "cli"): { ok: boolean; error?: string; alreadyRunning?: boolean } {
+export function kickoffBackfill(trigger: "admin" | "cli" | "cron"): { ok: boolean; error?: string; alreadyRunning?: boolean } {
   if (!process.env.HOUSECALL_PRO_API_KEY) {
     return { ok: false, error: "HOUSECALL_PRO_API_KEY is not set" };
   }
@@ -117,13 +117,19 @@ export async function saveJobPhotos(job: HcpJob, jobId: string, download: HcpCli
   return saved;
 }
 
+function attachmentLooksLikeImage(fileName: string | undefined, fileType: string | undefined): boolean {
+  const type = (fileType || "").toLowerCase();
+  const name = (fileName || "").toLowerCase();
+  return type.includes("image") || /\.(jpe?g|png|webp|gif|heic|heif)$/.test(name);
+}
+
 export async function ingestHcpJob(
   job: HcpJob,
-  options?: { source?: string; download?: HcpClient["download"]; photos?: boolean },
+  options?: { source?: string; download?: HcpClient["download"]; photos?: boolean; forceDraft?: boolean },
 ): Promise<{ id: string; created: boolean; status: string; photosSaved: number; skipped?: boolean }> {
   const mapped = mapHcpJob(job);
   if (!mapped) return { id: "", created: false, status: "skipped", photosSaved: 0, skipped: true };
-  const saved = upsertMappedJob(mapped, options?.source || "hcp");
+  const saved = upsertMappedJob(mapped, options?.source || "hcp", { forceDraft: options?.forceDraft });
   if (!saved.id || !mapped.completed) {
     return { id: saved.id, created: saved.created, status: saved.status, photosSaved: 0, skipped: !mapped.completed };
   }
@@ -133,7 +139,11 @@ export async function ingestHcpJob(
   return { id: saved.id, created: saved.created, status: saved.status, photosSaved };
 }
 
-export async function runBackfill(trigger: string, client: HcpClient = liveHcpClient()): Promise<SyncRun> {
+export async function runBackfill(
+  trigger: string,
+  client: HcpClient = liveHcpClient(),
+  options?: { sampleLimit?: number; forceDraft?: boolean },
+): Promise<SyncRun> {
   const db = getDb();
   const id = crypto.randomUUID();
   const started = new Date().toISOString();
@@ -145,6 +155,8 @@ export async function runBackfill(trigger: string, client: HcpClient = liveHcpCl
   let jobsSeen = 0;
   let jobsUpserted = 0;
   let photosSaved = 0;
+  const sampleLimit = options?.sampleLimit && options.sampleLimit > 0 ? Math.min(60, options.sampleLimit) : 0;
+  let sampled = 0;
   try {
     let page = 1;
     let totalPages = 1;
@@ -152,9 +164,21 @@ export async function runBackfill(trigger: string, client: HcpClient = liveHcpCl
       const batch = await client.listCompletedJobs(page);
       totalPages = batch.totalPages || page;
       for (const job of batch.jobs) {
+        if (sampleLimit && sampled >= sampleLimit) break;
+        const hasPhoto = (job.attachments || []).some((attachment) =>
+          attachmentLooksLikeImage(attachment.file_name, attachment.file_type),
+        );
+        if (sampleLimit && !hasPhoto) continue;
         jobsSeen += 1;
-        const result = await ingestHcpJob(job, { download: client.download, source: "hcp" });
-        if (!result.skipped) jobsUpserted += 1;
+        const result = await ingestHcpJob(job, {
+          download: client.download,
+          source: "hcp",
+          forceDraft: options?.forceDraft || Boolean(sampleLimit),
+        });
+        if (!result.skipped) {
+          jobsUpserted += 1;
+          if (sampleLimit) sampled += 1;
+        }
         photosSaved += result.photosSaved;
       }
       db.prepare(`UPDATE sync_runs SET jobs_seen = ?, jobs_upserted = ?, photos_saved = ? WHERE id = ?`).run(
@@ -164,11 +188,18 @@ export async function runBackfill(trigger: string, client: HcpClient = liveHcpCl
         id,
       );
       page += 1;
-      if (page <= totalPages) {
+      if (sampleLimit && sampled >= sampleLimit) break;
+      if (page <= totalPages && page <= 40) {
         const delay = Number(process.env.HCP_PAGE_DELAY_MS || 120);
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       }
-    } while (page <= totalPages);
+    } while (page <= totalPages && page <= 40);
+
+    if (process.env.COMPANYCAM_API_TOKEN) {
+      const { pullCompanyCamPhotos } = await import("./companycam");
+      const companyCam = await pullCompanyCamPhotos();
+      photosSaved += companyCam.photosSaved;
+    }
 
     const finished = new Date().toISOString();
     db.prepare(

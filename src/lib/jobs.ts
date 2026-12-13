@@ -3,7 +3,7 @@ import { getDb } from "./db";
 import { deleteStoredObject } from "./storage";
 import { getSettings } from "./settings";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
-import { completedStatus, mapServiceLabels, primaryService, serviceSlug } from "./services";
+import { completedStatus, mapServiceLabels, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
 import { townByZip } from "./towns";
 import { customerSecrets, parseCoord, type HcpJob } from "./hcp";
@@ -372,9 +372,7 @@ function matchesTown(row: JobRow, town: string | undefined): boolean {
 }
 
 function matchesService(row: JobRow, service: string | undefined): boolean {
-  if (!service) return true;
-  const want = serviceSlug(service);
-  return labelsOf(row).some((label) => serviceSlug(label) === want);
+  return serviceMatches(labelsOf(row), service);
 }
 
 export function listPublicCards(options: {
@@ -656,7 +654,17 @@ function uniqueSlug(base: string, exceptId?: string): string {
   }
 }
 
-export function upsertMappedJob(mapped: MappedJob, source = "hcp"): { id: string; created: boolean; status: JobStatus } {
+export function listPhotoMatchJobs(): { id: string; addressFingerprint: string | null; completedAt: string | null; title: string }[] {
+  return getDb()
+    .prepare(`SELECT id, address_fingerprint AS addressFingerprint, completed_at AS completedAt, title FROM jobs`)
+    .all() as { id: string; addressFingerprint: string | null; completedAt: string | null; title: string }[];
+}
+
+export function upsertMappedJob(
+  mapped: MappedJob,
+  source = "hcp",
+  options?: { forceDraft?: boolean },
+): { id: string; created: boolean; status: JobStatus } {
   const db = getDb();
   const now = new Date().toISOString();
   const existing = getJobRowByHcpId(mapped.hcpJobId);
@@ -670,7 +678,9 @@ export function upsertMappedJob(mapped: MappedJob, source = "hcp"): { id: string
   }
 
   let status: JobStatus;
-  if (existing?.curated) {
+  if (options?.forceDraft && !existing?.curated) {
+    status = "draft";
+  } else if (existing?.curated) {
     status = existing.status;
   } else if (!existing) {
     status = settings.autoPublish ? "published" : "draft";

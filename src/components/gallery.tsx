@@ -14,9 +14,33 @@ export function Gallery({ photos }: { photos: Photo[] }) {
   const initial = photos.find((photo) => photo.isCover)?.id || photos[0]?.id;
   const [activeId, setActiveId] = useState(initial);
   const active = photos.find((photo) => photo.id === activeId) || photos[0];
-  const hasBefore = useMemo(() => photos.some((photo) => photo.role === "before"), [photos]);
-  const hasAfter = useMemo(() => photos.some((photo) => photo.role === "after"), [photos]);
+  const before = useMemo(() => photos.find((photo) => photo.role === "before"), [photos]);
+  const after = useMemo(() => photos.find((photo) => photo.role === "after"), [photos]);
+  const [split, setSplit] = useState(56);
   if (!active) return null;
+  if (before && after) {
+    return (
+      <div className="gallery">
+        <div className="compare">
+          <img src={after.url} alt={after.alt} />
+          <img src={before.url} alt={before.alt} style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }} />
+          <span className="badge">Before</span>
+          <span className="badge after">After</span>
+          <span className="handle" style={{ left: `${split}%` }} />
+          <input
+            type="range"
+            min={8}
+            max={92}
+            value={split}
+            aria-label="Before and after comparison"
+            onChange={(event) => setSplit(Number(event.target.value))}
+          />
+        </div>
+      </div>
+    );
+  }
+  const hasBefore = Boolean(before);
+  const hasAfter = Boolean(after);
   const label = active.role === "before" ? "Before" : active.role === "after" ? "After" : "Project";
 
   function showRole(role: "before" | "after") {

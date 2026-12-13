@@ -57,6 +57,8 @@ See `.env.example`.
 | `HOUSECALL_PRO_API_KEY` | Housecall Pro API key. Sent as `Authorization: Token <key>`. |
 | `HOUSECALL_PRO_WEBHOOK_SECRET` | Signing secret shown after you save the webhook URL. |
 | `GOOGLE_MAPS_API_KEY` | Optional. When set, embeds use Google Maps. Otherwise they use Leaflet and OpenStreetMap. |
+| `COMPANYCAM_API_TOKEN` | Optional CompanyCam bearer token. See below. |
+| `CRON_SECRET` | Bearer token for `POST /api/cron/sync`. |
 | `DATA_DIR` | SQLite database and local photos. Default `./data`. |
 | `SEED_DEMO_DATA` | `true` loads the Rhode Island sample on an empty database. `false` skips it. Development loads it when this is unset. |
 | `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Optional S3-compatible storage. Leave the bucket empty to keep files on disk. |
@@ -79,7 +81,15 @@ Example cron, hourly:
 15 * * * * cd /opt/downspout-jobs && /usr/bin/npm run sync >> /var/log/downspout-sync.log 2>&1
 ```
 
-The sync walks `https://api.housecallpro.com/jobs?work_status[]=completed&expand[]=attachments`. Job type, tags, description, completed date, city, state, ZIP, and coordinates are stored. Street, customer name, email, and phone are not. A completed job lands as a **draft** unless auto-publish is turned on. Later edits in the admin are kept when Housecall Pro sends another update.
+The sync walks `https://api.housecallpro.com/jobs?work_status[]=completed&expand[]=attachments`. It only reads Housecall Pro. Job type, tags, description, completed date, city, state, ZIP, and coordinates are stored. Street, customer name, email, and phone are not. A completed job lands as a **draft** unless auto-publish is turned on. Later edits in the admin are kept when Housecall Pro sends another update.
+
+To bring in a representative set instead of the full history, import the newest completed jobs that have photos and leave them as drafts:
+
+```bash
+npm run sync -- --sample 50
+```
+
+That stops after 50 photographed jobs (the cap is 60). A full `npm run sync` still walks every completed job.
 
 ### Webhooks
 
@@ -108,6 +118,7 @@ Add an **Embed** element and paste a snippet from **Admin → Settings**, or use
 <div id="ds-job-map"></div>
 <div id="ds-neighborhood-widget"></div>
 <div id="ds-job-carousel"></div>
+<div id="ds-town-feed" data-town="warwick"></div>
 <div id="ds-seo-jobs"></div>
 <script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
 ```
@@ -118,11 +129,23 @@ Include the script once per page. Optional attributes narrow a widget:
 <div id="ds-job-map" data-town="warwick" data-service="roof-wash"></div>
 ```
 
-`data-town` is the town slug (`south-kingstown`, `east-greenwich`, `newport`). `data-service` is the service slug (`gutter-cleaning`, `window-cleaning`, `christmas-light-installation`). A locked attribute is not overridden by the chips inside that widget.
+`data-town` is the town slug (`south-kingstown`, `east-greenwich`, `newport`). `data-service` is a job type (`washing`, `gutter-clean`, `gutter-install`, `gutter-guard`, `christmas-light-install`, `christmas-light-takedown`, `window-cleaning`, `paver-clean`, `paver-seal`) or a specific label such as `roof-wash`. A locked attribute is not overridden by the chips inside that widget.
 
-Widget styles live in a shadow root, so they do not inherit or overwrite the Webflow stylesheet. Preview all four on `/demo/widgets` before publishing the Webflow site.
+The map drawer includes a before/after slider when both photos exist, service icons, review stars, and a **Get a Free Estimate** button. `#ds-town-feed` is a check-in style list of recent jobs in one town.
+
+Widget styles live in a shadow root, so they do not inherit or overwrite the Webflow stylesheet. Preview them on `/demo/widgets` before publishing the Webflow site.
 
 OpenStreetMap tiles are the default and need no key. Set `GOOGLE_MAPS_API_KEY` (HTTP-referrer restricted) to switch embeds to Google Maps.
+
+## CompanyCam
+
+CompanyCam is optional. With no token, sync never calls it.
+
+1. In CompanyCam, create an access token.
+2. Set `COMPANYCAM_API_TOKEN` and restart the app.
+3. Run `npm run companycam`, or use **Pull CompanyCam photos** on the settings screen. A Housecall Pro sync also pulls photos when the token is set.
+
+The app lists projects from `GET /v2/projects` and photos from `GET /v2/projects/{id}/photos` with `Authorization: Bearer <token>`. A project matches a job when the normalized street, city, and ZIP hash is the same and the photo was captured within 7 days of the job’s completed date. Repeat visits at one address stay separate. Photos marked `internal` are skipped. Every image goes through the same EXIF/GPS strip as Housecall Pro attachments. Street addresses and photographer names are not stored.
 
 ## Privacy
 
@@ -137,6 +160,19 @@ They do not expose street addresses, customer names, emails, phone numbers, or t
 Pins sit on a circle around the property. The radius is the offset in settings (200–2,500 feet, default 500). The direction comes from an HMAC of the address, using `PIN_SALT`, so it stays put and cannot be reversed from the public job id. Repeat visits to the same address share one pin. Staff can snap a job to the town center or hide it. Map zoom cannot go past 15, and the setting cannot raise that cap.
 
 Descriptions copied from Housecall Pro are scrubbed for emails, phone numbers, and street-like lines before they are saved.
+
+## Deploy on Render
+
+`render.yaml` defines a Node web service and an hourly cron. The database and photos sit on a persistent disk at `/var/data` because the app uses SQLite, not Postgres. The cron service does not mount that disk. It calls `POST /api/cron/sync` on the web service with `CRON_SECRET`.
+
+1. In Render, create a Blueprint from this repo.
+2. Set `APP_URL` to the service URL (later `https://jobs.downspoutservices.com`).
+3. Set `ADMIN_PASSWORD`, `HOUSECALL_PRO_API_KEY`, and `HOUSECALL_PRO_WEBHOOK_SECRET`.
+4. Copy the generated `CRON_SECRET` onto the cron service as well, and set the cron service `APP_URL` to the same public origin.
+5. Leave `SEED_DEMO_DATA` false. Add `COMPANYCAM_API_TOKEN` only when you want those photos.
+6. Point the Housecall Pro webhook at `https://<your-host>/api/webhooks/housecallpro`.
+
+`SESSION_SECRET` and `PIN_SALT` are generated once by the blueprint. Do not rotate `PIN_SALT` after launch.
 
 ## Deploy `jobs.downspoutservices.com`
 

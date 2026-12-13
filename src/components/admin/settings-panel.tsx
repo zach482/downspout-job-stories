@@ -27,6 +27,7 @@ type Props = {
   hcpConfigured: boolean;
   webhookConfigured: boolean;
   googleMapsConfigured: boolean;
+  companyCamConfigured: boolean;
   appUrl: string;
   webhookUrl: string;
   towns: { slug: string; name: string }[];
@@ -85,6 +86,17 @@ export function SettingsPanel(props: Props) {
       setRunning(next.running);
       if (!next.running) window.clearInterval(timer);
     }, 2000);
+  }
+
+  async function pullCompanyCam() {
+    setMessage("");
+    const response = await fetch("/api/admin/companycam", { method: "POST" });
+    const body = await response.json();
+    if (!response.ok) {
+      setMessage(body.error || "CompanyCam pull did not run.");
+      return;
+    }
+    setMessage(`CompanyCam matched ${body.matchedProjects} projects and saved ${body.photosSaved} photos.`);
   }
 
   async function removeDemo() {
@@ -174,7 +186,10 @@ export function SettingsPanel(props: Props) {
           <button className="primary" type="button" disabled={!props.hcpConfigured || running} onClick={syncNow}>
             {running ? "Syncing…" : "Sync now"}
           </button>
-          <p className="help">Cron can run the same backfill with <code>npm run sync</code>.</p>
+          <p className="help">
+            A representative import of the newest completed jobs that have photos, saved as drafts:{" "}
+            <code>npm run sync -- --sample 50</code>
+          </p>
           <button className="danger" type="button" onClick={removeDemo}>
             Remove demo jobs
           </button>
@@ -197,6 +212,17 @@ export function SettingsPanel(props: Props) {
           </p>
         </div>
         <div className="side-card">
+          <h2>CompanyCam photos</h2>
+          <p className="help">
+            {props.companyCamConfigured
+              ? "COMPANYCAM_API_TOKEN is set. Pull matches projects to jobs by address and capture date, then stores photos with GPS removed."
+              : "Optional. Set COMPANYCAM_API_TOKEN to pull project photos onto the matching Housecall Pro job. Nothing is sent to CompanyCam."}
+          </p>
+          <button className="ghost" type="button" disabled={!props.companyCamConfigured} onClick={pullCompanyCam}>
+            Pull CompanyCam photos
+          </button>
+        </div>
+        <div className="side-card">
           <h2>Webflow embed</h2>
           <label>
             Widget
@@ -205,6 +231,7 @@ export function SettingsPanel(props: Props) {
               <option value="ds-neighborhood-widget">Jobs near you</option>
               <option value="ds-job-carousel">Carousel</option>
               <option value="ds-seo-jobs">SEO list</option>
+              <option value="ds-town-feed">Town feed</option>
             </select>
           </label>
           <div className="split">

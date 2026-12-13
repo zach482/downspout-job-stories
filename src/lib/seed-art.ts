@@ -20,14 +20,19 @@ export function projectSvg(options: { service: string; town: string; role: "befo
   const trim = "#003b4b";
   const accent = "#00b2e2";
   const ground = clean ? "#d5e4cf" : "#c3b89a";
-  const stains =
-    clean || scene === "lights"
-      ? ""
-      : `<g fill="#6a7350" opacity="0.55">
-          <ellipse cx="430" cy="250" rx="70" ry="16"/>
-          <ellipse cx="560" cy="270" rx="46" ry="12"/>
-          <ellipse cx="700" cy="246" rx="54" ry="14"/>
-        </g>`;
+  const stains = clean
+    ? ""
+    : scene === "roof"
+      ? `<g fill="#5d6b3a" opacity="0.8">
+          <ellipse cx="430" cy="230" rx="90" ry="22"/><ellipse cx="620" cy="250" rx="70" ry="18"/><ellipse cx="780" cy="220" rx="60" ry="16"/>
+        </g>`
+      : scene === "gutter"
+        ? `<g><rect x="250" y="292" width="700" height="22" rx="4" fill="#6b4a28"/><ellipse cx="400" cy="300" rx="40" ry="10" fill="#3d2a16"/></g>`
+        : scene === "window"
+          ? `<g fill="#8a9490" opacity="0.65"><rect x="394" y="364" width="112" height="142"/><rect x="694" y="364" width="112" height="142"/></g>`
+          : scene === "paver"
+            ? `<g fill="#4e463c" opacity="0.45"><rect x="180" y="560" width="860" height="140"/></g>`
+            : `<g fill="#6a7350" opacity="0.55"><ellipse cx="430" cy="430" rx="80" ry="24"/><ellipse cx="700" cy="460" rx="60" ry="18"/></g>`;
   const lights =
     scene === "lights"
       ? `<g>

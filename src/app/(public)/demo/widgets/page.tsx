@@ -19,7 +19,7 @@ export default function WidgetDemoPage() {
         </h1>
         <div className="demo-note">
           <p>
-            The four containers below are empty <code>div</code>s, the same markup you paste into a Webflow Embed.
+            The containers below are empty <code>div</code>s, the same markup you paste into a Webflow Embed.
             <code> /widget/loader.js</code> mounts each one. Styles stay inside a shadow root so they do not fight the
             Webflow stylesheet.
           </p>
@@ -47,6 +47,14 @@ export default function WidgetDemoPage() {
             <code>#ds-job-carousel</code>
           </p>
           <div id="ds-job-carousel" />
+        </div>
+
+        <div className="widget-slot">
+          <h2>Recent jobs in your town</h2>
+          <p className="help">
+            <code>#ds-town-feed</code>
+          </p>
+          <div id="ds-town-feed" data-town="warwick" />
         </div>
 
         <div className="widget-slot">

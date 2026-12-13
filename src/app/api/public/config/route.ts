@@ -1,6 +1,7 @@
 import { COMPANY } from "@/lib/constants";
 import { corsPreflight, json } from "@/lib/http";
 import { ensureReady } from "@/lib/ready";
+import { JOB_TYPE_FILTERS } from "@/lib/services";
 import { getSettings } from "@/lib/settings";
 
 export const runtime = "nodejs";
@@ -24,6 +25,8 @@ export async function GET() {
       ctaLabel: settings.ctaLabel,
       mapProvider: googleMapsApiKey ? "google" : "osm",
       googleMapsApiKey,
+      companyCamConfigured: Boolean(process.env.COMPANYCAM_API_TOKEN),
+      jobTypes: JOB_TYPE_FILTERS.map(({ slug, label, icon }) => ({ slug, label, icon })),
     },
     200,
     true,
