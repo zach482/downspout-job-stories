@@ -1,3 +1,8 @@
+export function configuredPublicBase(): string {
+  const value = process.env.PUBLIC_BASE_URL?.trim() || process.env.APP_URL?.trim() || "";
+  return value.replace(/\/$/, "");
+}
+
 export function publicBase(req?: Request): string {
   if (req) {
     const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
@@ -7,13 +12,11 @@ export function publicBase(req?: Request): string {
       return `${proto}://${host}`;
     }
   }
-  if (process.env.APP_URL?.trim()) return process.env.APP_URL.trim().replace(/\/$/, "");
-  return "http://localhost:3000";
+  return configuredPublicBase() || "http://localhost:3000";
 }
 
 export function canonicalBase(): string {
-  if (process.env.APP_URL?.trim()) return process.env.APP_URL.trim().replace(/\/$/, "");
-  return publicBase();
+  return configuredPublicBase() || publicBase();
 }
 
 const CORS: Record<string, string> = {

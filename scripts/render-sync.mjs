@@ -1,7 +1,7 @@
-const url = process.env.APP_URL;
+const url = process.env.PUBLIC_BASE_URL || process.env.APP_URL;
 const secret = process.env.CRON_SECRET;
 if (!url || !secret) {
-  console.error("APP_URL and CRON_SECRET are required.");
+  console.error("PUBLIC_BASE_URL and CRON_SECRET are required.");
   process.exit(1);
 }
 const response = await fetch(`${url.replace(/\/$/, "")}/api/cron/sync`, {

@@ -50,7 +50,7 @@ See `.env.example`.
 
 | Variable | Purpose |
 | --- | --- |
-| `APP_URL` | Public origin, such as `https://jobs.downspoutservices.com`. Used for canonical URLs, the sitemap, and embed snippets. |
+| `PUBLIC_BASE_URL` | Public origin, such as `https://downspout-job-stories.onrender.com`. Used for canonical URLs, the sitemap, cron, and embed snippets. `APP_URL` is still accepted if this is unset. |
 | `ADMIN_PASSWORD` | Staff password. Defaults to `downspout` when unset. |
 | `SESSION_SECRET` | Signs the admin cookie. |
 | `PIN_SALT` | Secret used to place map pins. Set it once. Changing it moves every pin. |
@@ -170,22 +170,50 @@ The job-story widgets are a separate app. Drop the loader into a React page with
 
 There is no per-town route yet. The service-area page is `/service-areas`. Service pages are `/services/:slug`, for example `/services/roof-washing` and `/services/gutter-cleaning`. The residential call to action is **Get a Free Quote**, which goes to `/quote`.
 
-Town section, for example inside the service-area page:
+The hosted service is `https://downspout-job-stories.onrender.com`. Town section, for example inside the service-area page:
 
 ```html
-<div id="ds-town-feed" data-town="warwick"></div>
 <div id="ds-job-map" data-town="warwick"></div>
-<script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
+<div id="ds-town-feed" data-town="warwick"></div>
+<div id="ds-featured-projects"></div>
+<script src="https://downspout-job-stories.onrender.com/widget/loader.js" async></script>
 ```
 
 Service page, for example `/services/roof-washing`:
 
 ```html
 <div id="ds-job-carousel" data-service="washing"></div>
-<script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
+<script src="https://downspout-job-stories.onrender.com/widget/loader.js" async></script>
 ```
 
-In React, render the empty divs and add the script once in `index.html` or with a small effect. Point the widget CTA at this site’s `/quote` (same origin) or at the absolute quote URL if the widgets stay on `jobs.downspoutservices.com`.
+React component for `src/components/JobStories.tsx`. Render it on the route that should show the work. The loader watches the document, so a client-side route change still mounts the containers.
+
+```tsx
+import { useEffect } from "react";
+
+const JOBS_ORIGIN = "https://downspout-job-stories.onrender.com";
+
+export function JobStories({ town }: { town?: string }) {
+  useEffect(() => {
+    if (document.querySelector("script[data-ds-widgets]")) return;
+    const script = document.createElement("script");
+    script.src = `${JOBS_ORIGIN}/widget/loader.js`;
+    script.async = true;
+    script.dataset.dsWidgets = "true";
+    document.body.appendChild(script);
+  }, []);
+
+  return (
+    <>
+      <div id="ds-job-map" data-town={town} />
+      <div id="ds-town-feed" data-town={town} />
+      <div id="ds-featured-projects" />
+    </>
+  );
+}
+```
+
+Point the widget quote button at `https://www.downspoutservices.com/quote` from Admin → Settings.
 
 ## CompanyCam
 
@@ -193,7 +221,7 @@ CompanyCam is optional. With no token, sync never calls it.
 
 1. In CompanyCam, create an access token.
 2. Set `COMPANYCAM_API_TOKEN` and restart the app.
-3. Run `npm run companycam`, or use **Pull CompanyCam photos** on the settings screen. A Housecall Pro sync also pulls photos when the token is set.
+3. Run `npm run companycam`, or use **Pull CompanyCam photos** on the settings screen. The hourly Housecall Pro sync does not call CompanyCam unless **Include CompanyCam on the hourly sync** is turned on.
 
 The app lists projects from `GET /v2/projects` and photos from `GET /v2/projects/{id}/photos` with `Authorization: Bearer <token>`. A project matches a job when the normalized street, city, and ZIP hash is the same and the photo was captured within 7 days of the job’s completed date. Repeat visits at one address stay separate. Photos marked `internal` are skipped. Every image goes through the same EXIF/GPS strip as Housecall Pro attachments. Street addresses and photographer names are not stored.
 

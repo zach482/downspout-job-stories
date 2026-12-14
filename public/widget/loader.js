@@ -893,5 +893,4 @@
   else boot();
   var observer = new MutationObserver(boot);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  window.setTimeout(function () { observer.disconnect(); }, 15000);
 })();

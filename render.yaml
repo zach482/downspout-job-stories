@@ -8,7 +8,7 @@ services:
     plan: starter
     region: ohio
     buildCommand: npm ci && npm run build
-    startCommand: npm start
+    startCommand: npm start -- --hostname 0.0.0.0 --port $PORT
     healthCheckPath: /
     envVars:
       - key: NODE_VERSION
@@ -19,7 +19,7 @@ services:
         value: /var/data
       - key: SEED_DEMO_DATA
         value: "false"
-      - key: APP_URL
+      - key: PUBLIC_BASE_URL
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
@@ -35,8 +35,6 @@ services:
         sync: false
       - key: COMPANYCAM_API_TOKEN
         sync: false
-      - key: GOOGLE_MAPS_API_KEY
-        sync: false
       - key: GOOGLE_OAUTH_CLIENT_ID
         sync: false
       - key: GOOGLE_OAUTH_CLIENT_SECRET
@@ -46,6 +44,8 @@ services:
       - key: GOOGLE_PLACE_ID
         sync: false
       - key: XAI_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
         sync: false
     disk:
       name: downspout-data
@@ -61,7 +61,13 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: APP_URL
-        sync: false
+      - key: PUBLIC_BASE_URL
+        fromService:
+          name: downspout-job-stories
+          type: web
+          envVarKey: PUBLIC_BASE_URL
       - key: CRON_SECRET
-        sync: false
+        fromService:
+          name: downspout-job-stories
+          type: web
+          envVarKey: CRON_SECRET

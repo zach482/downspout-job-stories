@@ -33,6 +33,7 @@ export function verifySessionToken(token: string | undefined | null, now = Date.
 }
 
 export function passwordsMatch(input: string): boolean {
+  if (process.env.NODE_ENV === "production" && !process.env.ADMIN_PASSWORD?.trim()) return false;
   const hash = (value: string) => crypto.createHash("sha256").update(value).digest();
   const a = hash(input);
   const b = hash(adminPassword());
