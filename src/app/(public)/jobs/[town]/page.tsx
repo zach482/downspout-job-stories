@@ -43,7 +43,7 @@ export default async function TownPage({ params }: { params: Promise<{ town: str
           about: {
             "@type": "Service",
             name: `Exterior home services in ${town.name}`,
-            provider: localBusiness(phoneE164(settings.phone)),
+            provider: localBusiness(phoneE164(settings.phone), settings.address),
             areaServed: { "@type": "City", name: town.name, containedInPlace: { "@type": "State", name: town.state } },
           },
           mainEntity: {

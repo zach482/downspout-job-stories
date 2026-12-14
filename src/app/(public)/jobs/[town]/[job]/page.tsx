@@ -81,7 +81,7 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
           name: story.title,
           serviceType: story.serviceLabels[0] || "Exterior home service",
           description: story.description,
-          provider: localBusiness(phoneE164(settings.phone)),
+          provider: localBusiness(phoneE164(settings.phone), settings.address),
           areaServed: {
             "@type": "City",
             name: story.town,

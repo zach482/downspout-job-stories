@@ -1,7 +1,8 @@
 import { headers } from "next/headers";
 import { SettingsPanel } from "@/components/admin/settings-panel";
 import { canonicalBase } from "@/lib/http";
-import { listTowns, publishedServices, statusCounts } from "@/lib/jobs";
+import { listTowns, statusCounts } from "@/lib/jobs";
+import { PROJECT_SERVICES } from "@/lib/services";
 import { googleConnected, googleOauthConfigured } from "@/lib/google-reviews";
 import { getSettings } from "@/lib/settings";
 import { ensureReady } from "@/lib/ready";
@@ -17,6 +18,7 @@ export default async function SettingsPage() {
     headerList.get("x-forwarded-proto") ||
     (host && (host.includes("localhost") || host.startsWith("127.")) ? "http" : "https");
   const appUrl = host ? `${proto}://${host}` : canonicalBase();
+  const settings = getSettings();
   return (
     <>
       <p className="kicker">Integration</p>
@@ -24,7 +26,7 @@ export default async function SettingsPage() {
         Settings
       </h1>
       <SettingsPanel
-        settings={getSettings()}
+        settings={settings}
         sync={latestSyncRun()}
         syncRunning={syncInProgress()}
         hcpConfigured={Boolean(process.env.HOUSECALL_PRO_API_KEY)}
@@ -37,8 +39,9 @@ export default async function SettingsPage() {
         appUrl={appUrl}
         webhookUrl={`${appUrl}/api/webhooks/housecallpro`}
         towns={listTowns()}
-        services={publishedServices()}
+        services={PROJECT_SERVICES.map(({ slug, label }) => ({ slug, label }))}
         counts={statusCounts()}
+        businessAddress={settings.address}
       />
     </>
   );

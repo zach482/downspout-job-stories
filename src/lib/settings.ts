@@ -1,3 +1,4 @@
+import { businessAddressFromEnv, type BusinessAddress } from "./constants";
 import { DEFAULT_PHONE_DISPLAY, formatPhoneDisplay } from "./phone";
 import { clampMaxZoom, clampOffsetFeet } from "./privacy";
 import { getDb } from "./db";
@@ -10,6 +11,7 @@ export type AppSettings = {
   ctaLabel: string;
   phone: string;
   companyCamEnabled: boolean;
+  address: BusinessAddress;
 };
 
 export function getSettings(): AppSettings {
@@ -24,6 +26,12 @@ export function getSettings(): AppSettings {
     ctaLabel: map.get("cta_label") || "Get a Free Quote",
     phone: formatPhoneDisplay(map.get("phone") || DEFAULT_PHONE_DISPLAY),
     companyCamEnabled: map.get("companycam_enabled") === "true",
+    address: businessAddressFromEnv({
+      street: map.get("business_street"),
+      locality: map.get("business_locality"),
+      region: map.get("business_region"),
+      postalCode: map.get("business_postal_code"),
+    }),
   };
 }
 
@@ -38,6 +46,7 @@ export function updateSettings(input: Partial<AppSettings>): AppSettings {
     ctaLabel: (input.ctaLabel ?? current.ctaLabel).trim() || current.ctaLabel,
     phone: formatPhoneDisplay((input.phone ?? current.phone).trim() || current.phone),
     companyCamEnabled: input.companyCamEnabled ?? current.companyCamEnabled,
+    address: businessAddressFromEnv(input.address ?? current.address),
   };
   const upsert = db.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -50,6 +59,10 @@ export function updateSettings(input: Partial<AppSettings>): AppSettings {
     upsert.run("cta_label", next.ctaLabel);
     upsert.run("phone", next.phone);
     upsert.run("companycam_enabled", next.companyCamEnabled ? "true" : "false");
+    upsert.run("business_street", next.address.street);
+    upsert.run("business_locality", next.address.locality);
+    upsert.run("business_region", next.address.region);
+    upsert.run("business_postal_code", next.address.postalCode);
   });
   tx();
   return next;

@@ -26,7 +26,7 @@ export default async function PublicLayout({ children }: { children: React.React
         <Header ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} phone={settings.phone} />
       </div>
       <div id="content">{children}</div>
-      <Footer phone={settings.phone} />
+      <Footer phone={settings.phone} address={settings.address} />
       <ContactActions ctaUrl={settings.ctaUrl} ctaLabel={settings.ctaLabel} phone={settings.phone} sticky />
     </>
   );

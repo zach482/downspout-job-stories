@@ -4,8 +4,8 @@ import { deleteStoredObject } from "./storage";
 import { getSettings } from "./settings";
 import { confirmedReviewsForJobs } from "./google-reviews";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
-import { matchKeysFromCustomer } from "./review-match";
-import { completedStatus, mapServiceLabels, primaryService, serviceMatches, serviceSlug } from "./services";
+import { matchKeysFromCustomer, publicAuthorInitials } from "./review-match";
+import { PROJECT_SERVICES, completedStatus, mapServiceLabels, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
 import { townByZip } from "./towns";
 import { customerSecrets, parseCoord, type HcpJob } from "./hcp";
@@ -1075,6 +1075,158 @@ export async function deleteDemoJobs(): Promise<number> {
   tx();
   await Promise.all(photos.map((photo) => deleteStoredObject(photo.storage_key).catch(() => undefined)));
   return jobs.length;
+}
+
+export type FeaturedPhoto = {
+  url: string;
+  width: number | null;
+  height: number | null;
+  alt: string;
+};
+
+export type FeaturedReviewQuote = {
+  text: string;
+  rating: number;
+  authorInitials: string;
+};
+
+export type FeaturedProject = {
+  id: string;
+  slug: string;
+  title: string;
+  serviceSlug: string;
+  serviceLabel: string;
+  town: string;
+  state: string;
+  completedDate: string;
+  summary: string;
+  heroPhoto: FeaturedPhoto | null;
+  beforePhoto: FeaturedPhoto | null;
+  afterPhoto: FeaturedPhoto | null;
+  reviewQuote: FeaturedReviewQuote | null;
+  storyUrl: string;
+  map: { lat: number; lng: number } | null;
+  isExample: boolean;
+};
+
+export function isExampleJob(row: Pick<JobRow, "source" | "hcp_job_id">): boolean {
+  return row.source === "seed" || (row.hcp_job_id || "").startsWith("seed_");
+}
+
+function displayService(labels: string[], filter?: string): { slug: string; label: string } {
+  const pool = filter ? labels.filter((label) => serviceMatches([label], filter)) : labels;
+  const chosen = primaryService(pool.length ? pool : labels);
+  const slug = serviceSlug(chosen);
+  const owner = PROJECT_SERVICES.find((item) => item.slug === slug || item.matches.includes(slug));
+  if (owner) return { slug: owner.slug, label: owner.label };
+  return { slug, label: chosen };
+}
+
+function completedMonthYear(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "America/New_York" }).format(date);
+}
+
+function featuredPhoto(base: string, photo: PhotoRow | undefined, fallbackAlt: string): FeaturedPhoto | null {
+  if (!photo) return null;
+  return {
+    url: mediaUrl(base, photo.id),
+    width: photo.width,
+    height: photo.height,
+    alt: photo.alt || fallbackAlt,
+  };
+}
+
+function confirmedQuote(jobId: string): FeaturedReviewQuote | null {
+  const review = (confirmedReviewsForJobs([jobId]).get(jobId) || [])[0];
+  if (!review) return null;
+  const text = scrubText(review.text);
+  const authorInitials = publicAuthorInitials(review.author_name);
+  if (!text || !authorInitials) return null;
+  return { text, rating: review.rating, authorInitials };
+}
+
+function toFeaturedProject(row: JobRow, photos: PhotoRow[], base: string, filter?: string): FeaturedProject {
+  const visible = publicPhotos(photos);
+  const service = displayService(labelsOf(row), filter);
+  const summary = publicText(row);
+  const alt = excerpt(summary, 140) || row.title;
+  const settings = getSettings();
+  const pin = resolvePublicPin(
+    {
+      id: row.id,
+      addressFingerprint: row.address_fingerprint,
+      exactLat: row.exact_lat,
+      exactLng: row.exact_lng,
+      town: row.town,
+      state: row.state,
+      pinMode: row.pin_mode,
+    },
+    settings.privacyOffsetFeet,
+  );
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    serviceSlug: service.slug,
+    serviceLabel: service.label,
+    town: row.town,
+    state: row.state,
+    completedDate: completedMonthYear(row.completed_at),
+    summary,
+    heroPhoto: featuredPhoto(base, coverOf(visible) || undefined, alt),
+    beforePhoto: featuredPhoto(base, visible.find((photo) => photo.role === "before"), alt),
+    afterPhoto: featuredPhoto(base, visible.find((photo) => photo.role === "after"), alt),
+    reviewQuote: confirmedQuote(row.id),
+    storyUrl: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
+    map: pin,
+    isExample: isExampleJob(row),
+  };
+}
+
+function hubRows(options: { town?: string; service?: string; includeExamples?: boolean }): JobRow[] {
+  return publishedRows().filter((row) => {
+    if (row.curated !== 1) return false;
+    if (isExampleJob(row) && !options.includeExamples) return false;
+    return matchesTown(row, options.town) && matchesService(row, options.service);
+  });
+}
+
+export function featuredQuery(url: URL): {
+  town?: string;
+  service?: string;
+  limit: number;
+  includeExamples: boolean;
+} {
+  const town = url.searchParams.get("town")?.trim() || undefined;
+  const service = url.searchParams.get("service")?.trim() || undefined;
+  const rawLimit = Number(url.searchParams.get("limit") || 12);
+  const limit = Number.isFinite(rawLimit) ? Math.min(48, Math.max(1, Math.round(rawLimit))) : 12;
+  const examples = url.searchParams.get("examples");
+  return { town, service, limit, includeExamples: examples === "1" || examples === "true" };
+}
+
+export function listFeaturedProjects(options: {
+  base: string;
+  town?: string;
+  service?: string;
+  limit?: number;
+  includeExamples?: boolean;
+}): FeaturedProject[] {
+  const rows = hubRows(options).slice(0, options.limit ?? 12);
+  const photoMap = loadPhotos(rows.map((row) => row.id));
+  return rows.map((row) => toFeaturedProject(row, photoMap.get(row.id) || [], options.base, options.service));
+}
+
+export function listHubServices(options?: { includeExamples?: boolean }): { slug: string; label: string; count: number }[] {
+  const rows = hubRows({ includeExamples: options?.includeExamples });
+  return PROJECT_SERVICES.map((service) => ({
+    slug: service.slug,
+    label: service.label,
+    count: rows.filter((row) => serviceMatches(labelsOf(row), service.slug)).length,
+  }));
 }
 
 export function publishedServices(): { slug: string; label: string; count: number }[] {

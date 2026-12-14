@@ -60,7 +60,8 @@ See `.env.example`.
 | `COMPANYCAM_API_TOKEN` | Optional CompanyCam bearer token. See below. |
 | `CRON_SECRET` | Bearer token for `POST /api/cron/sync`. The cron also syncs Google reviews. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Business Profile OAuth. Requires Google’s API access approval. |
-| `GOOGLE_PLACES_API_KEY`, `GOOGLE_PLACE_ID` | Places API (New) fallback, up to five reviews. |
+| `GOOGLE_PLACES_API_KEY`, `GOOGLE_PLACE_ID` | Places API (New) fallback, up to five reviews. The place id is not derived from the shop address. |
+| `BUSINESS_STREET`, `BUSINESS_LOCALITY`, `BUSINESS_REGION`, `BUSINESS_POSTAL_CODE` | Shop address in the footer and JSON-LD. Defaults to 2300 Nooseneck Hill Rd, Coventry, RI 02816. |
 | `XAI_API_KEY` | Optional Grok summaries. Without it, summaries use a template. |
 | `DATA_DIR` | SQLite database and local photos. Default `./data`. |
 | `SEED_DEMO_DATA` | `true` loads the Rhode Island sample on an empty database. `false` skips it. Development loads it when this is unset. |
@@ -130,9 +131,15 @@ Include the script once per page. Optional attributes narrow a widget:
 
 ```html
 <div id="ds-job-map" data-town="warwick" data-service="roof-wash"></div>
+<div id="ds-featured-projects" data-service="house-wash" data-limit="6"></div>
+<div id="ds-town-feed" data-town="warwick" data-service="gutter-cleaning" data-limit="4"></div>
 ```
 
-`data-town` is the town slug (`south-kingstown`, `east-greenwich`, `newport`). `data-service` is a job type (`washing`, `gutter-clean`, `gutter-install`, `gutter-guard`, `christmas-light-install`, `christmas-light-takedown`, `window-cleaning`, `paver-clean`, `paver-seal`) or a specific label such as `roof-wash`. A locked attribute is not overridden by the chips inside that widget.
+`data-town` is the town slug (`south-kingstown`, `east-greenwich`, `newport`). `data-service` is a stable project slug (`house-wash`, `roof-wash`, `gutter-cleaning`, `gutter-guards`, `window-cleaning`, `paver-sealing`, `commercial`, `christmas-lights`, and the rest of `GET /api/public/services`) or an older chip slug (`washing`, `gutter-clean`, `gutter-install`, `gutter-guard`, `christmas-light-install`, `christmas-light-takedown`, `paver-clean`, `paver-seal`). A locked attribute is not overridden by the chips inside that widget.
+
+`data-limit` caps how many stories the featured, carousel, SEO list, and town feed widgets request (1–48). Featured defaults to 12. The map already accepts `data-service` and `data-town`; it still draws every matching pin.
+
+`#ds-featured-projects` reads `GET /api/public/featured`. It lists published stories a staff member has saved. Example stories stay out unless the embed sets `data-examples="1"` (the widget demo does this). A returned example is marked in the card. Review lines use initials, not the reviewer’s name.
 
 The map drawer includes a before/after slider when both photos exist, service icons, review stars, and a **Get a Free Estimate** button. `#ds-town-feed` is a check-in style list of recent jobs in one town.
 
@@ -156,7 +163,7 @@ Matching compares the reviewer’s initials with initials kept from Housecall Pr
 
 ## SEO on the new site
 
-Town and job pages are server-rendered with their own titles, descriptions, canonical URLs, Open Graph tags, breadcrumbs, and JSON-LD (`HomeAndConstructionBusiness`, `Service`, and review markup only when a real Google review is confirmed). `/sitemap.xml` lists those URLs and their photos.
+Town and job pages are server-rendered with their own titles, descriptions, canonical URLs, Open Graph tags, breadcrumbs, and JSON-LD (`HomeAndConstructionBusiness`, `Service`, and review markup only when a real Google review is confirmed). The business JSON-LD postal address is the Coventry shop at 2300 Nooseneck Hill Rd, Coventry, RI 02816. `/sitemap.xml` lists those URLs and their photos.
 
 Widgets are JavaScript. Search engines will not see the shadow DOM. The new site should link to the server-rendered job pages, ideally under the marketing domain (`https://www.downspoutservices.com/jobs/warwick`) by reverse-proxying this app. A subdirectory on the main domain is the stronger SEO setup. A subdomain still works, but it does not share as much authority.
 
@@ -174,15 +181,31 @@ The hosted service is `https://downspout-job-stories.onrender.com`. Town section
 
 ```html
 <div id="ds-job-map" data-town="warwick"></div>
-<div id="ds-town-feed" data-town="warwick"></div>
-<div id="ds-featured-projects"></div>
+<div id="ds-town-feed" data-town="warwick" data-limit="8"></div>
+<div id="ds-featured-projects" data-limit="6"></div>
 <script src="https://downspout-job-stories.onrender.com/widget/loader.js" async></script>
 ```
+
+Projects hub (`/projects` and `/projects/<service>`), for example `/projects/house-wash`:
+
+```html
+<div id="ds-featured-projects" data-service="house-wash" data-limit="12"></div>
+<script src="https://downspout-job-stories.onrender.com/widget/loader.js" async></script>
+```
+
+The hub can also read JSON directly:
+
+- `GET /api/public/featured?service=house-wash&town=warwick&limit=12`
+- `GET /api/public/services`
+
+Both accept an optional `examples=1`. Without it, sample stories are omitted. Every item includes `isExample`. Query parameters are optional. Responses allow `https://www.downspoutservices.com`, `https://downspoutservices.com`, and `https://downspout-website-preview.onrender.com`, and they send `cache-control: public, max-age=60`.
+
+`GET /api/public/services` returns each stable slug, its label, and the count of published staff-confirmed stories. `GET /api/public/featured` returns `id`, `slug`, `title`, `serviceSlug`, `serviceLabel`, `town`, `state`, `completedDate` (month and year), `summary`, `heroPhoto`, `beforePhoto`, `afterPhoto` (absolute `url`, `width`, `height`, `alt`), `reviewQuote` (`{text, rating, authorInitials}` or `null`, and only for a review staff confirmed), `storyUrl`, `map` (the offset pin, or `null`), and `isExample`. Streets, customer names, emails, phones, and exact coordinates are not included.
 
 Service page, for example `/services/roof-washing`:
 
 ```html
-<div id="ds-job-carousel" data-service="washing"></div>
+<div id="ds-job-carousel" data-service="roof-wash" data-limit="8"></div>
 <script src="https://downspout-job-stories.onrender.com/widget/loader.js" async></script>
 ```
 
@@ -193,7 +216,7 @@ import { useEffect } from "react";
 
 const JOBS_ORIGIN = "https://downspout-job-stories.onrender.com";
 
-export function JobStories({ town }: { town?: string }) {
+export function JobStories({ town, service }: { town?: string; service?: string }) {
   useEffect(() => {
     if (document.querySelector("script[data-ds-widgets]")) return;
     const script = document.createElement("script");
@@ -207,7 +230,7 @@ export function JobStories({ town }: { town?: string }) {
     <>
       <div id="ds-job-map" data-town={town} />
       <div id="ds-town-feed" data-town={town} />
-      <div id="ds-featured-projects" />
+      <div id="ds-featured-projects" data-service={service} data-limit={6} />
     </>
   );
 }

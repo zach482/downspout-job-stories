@@ -35,6 +35,7 @@ type Props = {
   placesConfigured: boolean;
   appUrl: string;
   webhookUrl: string;
+  businessAddress: { street: string; locality: string; region: string; postalCode: string };
   towns: { slug: string; name: string }[];
   services: { slug: string; label: string }[];
   counts: { draft: number; published: number; hidden: number };
@@ -47,6 +48,7 @@ export function SettingsPanel(props: Props) {
   const [message, setMessage] = useState("");
   const [town, setTown] = useState("");
   const [service, setService] = useState("");
+  const [limit, setLimit] = useState("");
   const [widget, setWidget] = useState("ds-job-map");
   const origin = props.appUrl;
 
@@ -54,8 +56,9 @@ export function SettingsPanel(props: Props) {
     const attrs = [`id="${widget}"`];
     if (town) attrs.push(`data-town="${town}"`);
     if (service) attrs.push(`data-service="${service}"`);
+    if (limit) attrs.push(`data-limit="${limit}"`);
     return `<div ${attrs.join(" ")}></div>\n<script src="${origin}/widget/loader.js" async></script>`;
-  }, [widget, town, service, origin]);
+  }, [widget, town, service, limit, origin]);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -171,6 +174,10 @@ export function SettingsPanel(props: Props) {
         </label>
         <p className="help">
           One number for the header, footer, job pages, town pages, and widgets. Call uses tel: and Text uses sms: with a short note that names the town.
+        </p>
+        <p className="help">
+          Shop address: {props.businessAddress.street}, {props.businessAddress.locality}, {props.businessAddress.region}{" "}
+          {props.businessAddress.postalCode}. This is the footer and JSON-LD address. It is not a customer job site, and it does not change GOOGLE_PLACE_ID.
         </p>
         <label>
           Estimate link
@@ -291,6 +298,7 @@ export function SettingsPanel(props: Props) {
               <option value="ds-job-carousel">Carousel</option>
               <option value="ds-seo-jobs">SEO list</option>
               <option value="ds-town-feed">Town feed</option>
+              <option value="ds-featured-projects">Featured projects</option>
             </select>
           </label>
           <div className="split">
@@ -317,6 +325,15 @@ export function SettingsPanel(props: Props) {
               </select>
             </label>
           </div>
+          <label>
+            Limit
+            <input
+              inputMode="numeric"
+              placeholder="Widget default"
+              value={limit}
+              onChange={(event) => setLimit(event.target.value.replace(/[^\d]/g, "").slice(0, 2))}
+            />
+          </label>
           <pre className="snippet">{snippet}</pre>
           <button className="ghost" type="button" onClick={copySnippet}>
             Copy snippet
