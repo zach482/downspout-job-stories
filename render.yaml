@@ -1,0 +1,73 @@
+# Render blueprint for the Downspout job-stories app.
+# SQLite and photo files live on the web service disk. The cron service only
+# calls the web service, so it does not need its own copy of the database.
+services:
+  - type: web
+    name: downspout-job-stories
+    runtime: node
+    plan: starter
+    region: ohio
+    buildCommand: npm ci && npm run build
+    startCommand: npm start -- --hostname 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+      - key: SEED_DEMO_DATA
+        value: "false"
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PIN_SALT
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: HOUSECALL_PRO_API_KEY
+        sync: false
+      - key: HOUSECALL_PRO_WEBHOOK_SECRET
+        sync: false
+      - key: COMPANYCAM_API_TOKEN
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_PLACES_API_KEY
+        sync: false
+      - key: GOOGLE_PLACE_ID
+        sync: false
+      - key: XAI_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+    disk:
+      name: downspout-data
+      mountPath: /var/data
+      sizeGB: 10
+
+  - type: cron
+    name: downspout-job-sync
+    runtime: node
+    schedule: "20 * * * *"
+    buildCommand: npm ci --omit=dev
+    startCommand: node scripts/render-sync.mjs
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: PUBLIC_BASE_URL
+        fromService:
+          name: downspout-job-stories
+          type: web
+          envVarKey: PUBLIC_BASE_URL
+      - key: CRON_SECRET
+        fromService:
+          name: downspout-job-stories
+          type: web
+          envVarKey: CRON_SECRET
