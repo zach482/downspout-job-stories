@@ -132,7 +132,7 @@ describe("vision before/after pairing", () => {
       ]),
       { download: async (url) => ({ body: files.get(url) || before, contentType: "image/jpeg" }) },
     );
-    expect(saved.photosSaved).toBe(3);
+    expect(saved.photosSaved).toBe(2);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(VISION_ENDPOINT);
     expect(calls[0].body.model).toBe("grok-4.7");
@@ -160,7 +160,7 @@ describe("vision before/after pairing", () => {
     const sources = getDb()
       .prepare(`SELECT suggested_role, role_confirmed, vision_label FROM photos WHERE job_id = ? AND COALESCE(asset_kind, '') = '' ORDER BY sort_order`)
       .all(row.id) as { suggested_role: string; role_confirmed: number; vision_label: string }[];
-    expect(sources.map((photo) => photo.vision_label)).toEqual(["before", "after", "other"]);
+    expect(sources.map((photo) => photo.vision_label)).toEqual(["before", "after"]);
     expect(sources.every((photo) => photo.role_confirmed === 0)).toBe(true);
     const side = getDb().prepare(`SELECT storage_key, width, height FROM photos WHERE job_id = ? AND asset_kind = 'before_after'`).get(row.id) as {
       storage_key: string;

@@ -48,6 +48,11 @@ export function visionModel(): string {
   return process.env.XAI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
 }
 
+/** One vision request per job. 500 jobs × 12 candidate photos is about $4.97 at grok-4.7 rates. */
+export function estimateSyncVisionCost(jobs = 500, photosPerJob = 12): number {
+  return Math.round(jobs * estimateVisionCostUsd(photosPerJob) * 100) / 100;
+}
+
 export function estimateVisionCostUsd(photoCount: number, promptTokens?: number, completionTokens?: number): number {
   const input = promptTokens ?? photoCount * LOW_DETAIL_IMAGE_TOKENS + ESTIMATED_PROMPT_TEXT_TOKENS;
   const output = completionTokens ?? ESTIMATED_COMPLETION_TOKENS;

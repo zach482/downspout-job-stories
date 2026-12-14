@@ -24,7 +24,9 @@ import {
   unpublishByHcpId,
   upsertMappedJob,
 } from "./jobs";
-import { classifyAndPair } from "./pairing";
+import { downscaleForVision } from "./composites";
+import { classifyAndPair, rebuildComposites, selectStoryPhotos } from "./pairing";
+import { classifyJobPhotos, estimateVisionCostUsd, visionModel } from "./vision";
 import {
   MAX_DOWNLOAD_BYTES,
   MAX_PHOTOS_PER_JOB,
@@ -32,6 +34,7 @@ import {
   compressImageFile,
   diskUsage,
   photoDownloadsAllowed,
+  pickSpread,
 } from "./disk";
 import { flagForFileType, suggestPhotoRole } from "./photo-role";
 import { getSettings } from "./settings";
@@ -107,6 +110,9 @@ export async function saveJobPhotos(
   options?: { source?: string; downloadFile?: HcpClient["downloadFile"]; budget?: PhotoBudget },
 ): Promise<number> {
   const attachments = (job.attachments || []).filter((attachment) => attachment?.url);
+  if (process.env.XAI_API_KEY?.trim() && options?.source !== "seed") {
+    return saveVisionKeepers(job, jobId, download, options, attachments);
+  }
   const existing = getDb()
     .prepare(`SELECT COUNT(*) AS c FROM photos WHERE job_id = ? AND COALESCE(asset_kind, '') = ''`)
     .get(jobId) as { c: number };
@@ -115,8 +121,10 @@ export async function saveJobPhotos(
     console.log(`Photo cap reached for job ${jobId}: ${MAX_PHOTOS_PER_JOB}`);
     return 0;
   }
+  const wanted = new Set(pickSpread(attachments.map((_, index) => index), room, (index) => index));
   let saved = 0;
   for (let index = 0; index < attachments.length; index += 1) {
+    if (!wanted.has(index)) continue;
     if (room <= 0) {
       console.log(`Photo cap reached for job ${jobId}: ${MAX_PHOTOS_PER_JOB}`);
       break;
@@ -190,6 +198,119 @@ export async function saveJobPhotos(
     });
   }
   return saved;
+}
+
+const VISION_CANDIDATES = 12;
+
+async function saveVisionKeepers(
+  job: HcpJob,
+  jobId: string,
+  download: HcpClient["download"],
+  options: { source?: string; downloadFile?: HcpClient["downloadFile"]; budget?: PhotoBudget } | undefined,
+  attachments: NonNullable<HcpJob["attachments"]>,
+): Promise<number> {
+  const indexes = pickSpread(
+    attachments.map((_, index) => index),
+    Math.min(VISION_CANDIDATES, attachments.length),
+    (index) => index,
+  );
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ds-vision-"));
+  const candidates: {
+    index: number;
+    key: string;
+    buffer: Buffer;
+    width: number;
+    height: number;
+    hash: string;
+    capturedAt: string | null;
+  }[] = [];
+  try {
+    for (const index of indexes) {
+      if (options?.budget && options.budget.saved >= options.budget.limit) break;
+      const free = diskUsage().freeBytes;
+      if (!photoDownloadsAllowed(free)) {
+        if (!options?.budget?.paused) {
+          console.log(`Photo downloads paused: ${Math.round(free / 1024 / 1024)} MB free, under 1 GB`);
+          if (options?.budget) options.budget.paused = true;
+        }
+        break;
+      }
+      const attachment = attachments[index];
+      const key = attachmentKey(job.id, attachment, index);
+      if (findPhotoByAttachment(jobId, key)) continue;
+      const stored = await prepareStoredJpeg(attachment.url || "", attachment.file_type, download, options?.downloadFile, scratch);
+      if (!stored) continue;
+      candidates.push({ index, key, ...stored });
+    }
+    if (!candidates.length) return 0;
+    const estimate = estimateVisionCostUsd(candidates.length);
+    console.log(`vision job ${jobId} photos=${candidates.length} model=${visionModel()} estimate=$${estimate.toFixed(4)}`);
+    const visionInputs: Buffer[] = [];
+    for (const item of candidates) visionInputs.push(await downscaleForVision(item.buffer));
+    const vision = await classifyJobPhotos(visionInputs);
+    const labels = candidates.map((_, index) => vision?.photos.find((photo) => photo.index === index + 1));
+    const selected = selectStoryPhotos(
+      labels.map((label) => ({
+        label: label?.label || "other",
+        flags: label?.flags || [],
+        boxes: label?.boxes || [],
+      })),
+      vision?.pair || null,
+    );
+    if (!selected.length) {
+      getDb()
+        .prepare(`UPDATE jobs SET status = 'draft', vision_status = 'done', vision_error = ? WHERE id = ? AND curated = 0 AND status != 'hidden'`)
+        .run("No before and after pair.", jobId);
+      console.log(`vision job ${jobId} kept no photos`);
+      return 0;
+    }
+    const row = getJobRowByHcpId(job.id);
+    const title = row?.title || "Completed project";
+    let saved = 0;
+    const keptIds: string[] = [];
+    for (const pick of selected) {
+      const item = candidates[pick];
+      const label = labels[pick];
+      const role = label?.label === "before" ? "before" : "after";
+      const storageKey = `photos/${crypto.randomUUID()}.jpg`;
+      await putStoredObject(storageKey, item.buffer, "image/jpeg");
+      const id = addPhoto({
+        jobId,
+        storageKey,
+        role: "general",
+        attachmentId: item.key,
+        width: item.width,
+        height: item.height,
+        alt: `${role === "before" ? "Before" : "After"} photo of ${title}`,
+        contentHash: item.hash,
+        capturedAt: item.capturedAt,
+        suggestedRole: role,
+        suggestionReason: label?.note || "Grok vision kept this as a story photo.",
+        visionLabel: role,
+        reviewFlag: (label?.flags || []).join(","),
+      });
+      keptIds.push(id);
+      saved += 1;
+      if (options?.budget) options.budget.saved += 1;
+    }
+    const beforeId = keptIds[selected.findIndex((pick) => labels[pick]?.label === "before")];
+    const afterId = keptIds[selected.findIndex((pick) => labels[pick]?.label === "after")];
+    const confidence = vision?.pair?.confidence ?? 0.7;
+    getDb()
+      .prepare(
+        `UPDATE jobs SET vision_status = 'done', vision_model = ?, vision_cost_usd = ?, vision_error = '',
+          pair_before_id = ?, pair_after_id = ?, pair_hero_id = ?, pair_confidence = ?, pair_reason = ?, compare_mode = 'slider'
+         WHERE id = ?`,
+      )
+      .run(visionModel(), vision?.usage ? estimateVisionCostUsd(candidates.length, vision.usage.promptTokens, vision.usage.completionTokens) : estimate, beforeId || null, afterId || null, afterId || null, confidence, vision?.pair?.reason || "Matched pair.", jobId);
+    await rebuildComposites(jobId).catch(() => undefined);
+    return saved;
+  } catch (error) {
+    console.error(`Vision ingest skipped photos for ${jobId}: ${error instanceof Error ? error.message : "classify failed"}`);
+    return 0;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 async function prepareStoredJpeg(
@@ -290,6 +411,32 @@ export async function ingestHcpJob(
   return { id: saved.id, created: saved.created, status: saved.status, photosSaved };
 }
 
+/**
+ * The first production sync ran before any photo cap and paged every completed
+ * Housecall Pro job it could reach, storing every attachment at full size.
+ * That is why the volume held 18,042 photos. New syncs keep only the most
+ * recent SYNC_MAX_JOBS (default 500), by completion date.
+ */
+export function syncJobLimit(): number {
+  const raw = Number(process.env.SYNC_MAX_JOBS ?? 500);
+  if (!Number.isFinite(raw) || raw < 1) return 500;
+  return Math.min(5000, Math.floor(raw));
+}
+
+export function completionTime(job: HcpJob): number {
+  const raw = job.work_timestamps?.completed_at || job.schedule?.scheduled_end || job.updated_at || job.created_at || "";
+  const time = Date.parse(raw);
+  return Number.isFinite(time) ? time : 0;
+}
+
+export function mostRecentCompleted(jobs: HcpJob[], limit: number): HcpJob[] {
+  return jobs
+    .map((job, index) => ({ job, index, time: completionTime(job) }))
+    .sort((a, b) => b.time - a.time || a.index - b.index)
+    .slice(0, Math.max(0, limit))
+    .map((item) => item.job);
+}
+
 export async function runBackfill(
   trigger: string,
   client: HcpClient = liveHcpClient(),
@@ -310,45 +457,49 @@ export async function runBackfill(
   const sampleLimit = options?.sampleLimit && options.sampleLimit > 0 ? Math.min(60, options.sampleLimit) : 0;
   let sampled = 0;
   try {
+    const pool: HcpJob[] = [];
     let page = 1;
     let totalPages = 1;
     do {
       const batch = await client.listCompletedJobs(page);
       totalPages = batch.totalPages || page;
-      for (const job of batch.jobs) {
-        if (sampleLimit && sampled >= sampleLimit) break;
-        const hasPhoto = (job.attachments || []).some((attachment) =>
-          attachmentLooksLikeImage(attachment.file_name, attachment.file_type),
-        );
-        if (sampleLimit && !hasPhoto) continue;
-        jobsSeen += 1;
-        const result = await ingestHcpJob(job, {
-          download: client.download,
-          downloadFile: client.downloadFile,
-          source: "hcp",
-          forceDraft: options?.forceDraft || Boolean(sampleLimit),
-          lineItems: client.getLineItems ? () => client.getLineItems!(job.id) : undefined,
-          budget,
-        });
-        if (!result.skipped) {
-          jobsUpserted += 1;
-          if (sampleLimit) sampled += 1;
-        }
-        photosSaved += result.photosSaved;
+      pool.push(...batch.jobs);
+      page += 1;
+      if (page <= totalPages && page <= 40) {
+        const delay = Number(process.env.HCP_PAGE_DELAY_MS || 120);
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       }
+    } while (page <= totalPages && page <= 40);
+    let chosen = mostRecentCompleted(pool, syncJobLimit());
+    if (sampleLimit) {
+      chosen = chosen
+        .filter((job) =>
+          (job.attachments || []).some((attachment) => attachmentLooksLikeImage(attachment.file_name, attachment.file_type)),
+        )
+        .slice(0, sampleLimit);
+    }
+    for (const job of chosen) {
+      jobsSeen += 1;
+      const result = await ingestHcpJob(job, {
+        download: client.download,
+        downloadFile: client.downloadFile,
+        source: "hcp",
+        forceDraft: options?.forceDraft || Boolean(sampleLimit),
+        lineItems: client.getLineItems ? () => client.getLineItems!(job.id) : undefined,
+        budget,
+      });
+      if (!result.skipped) {
+        jobsUpserted += 1;
+        if (sampleLimit) sampled += 1;
+      }
+      photosSaved += result.photosSaved;
       db.prepare(`UPDATE sync_runs SET jobs_seen = ?, jobs_upserted = ?, photos_saved = ? WHERE id = ?`).run(
         jobsSeen,
         jobsUpserted,
         photosSaved,
         id,
       );
-      page += 1;
-      if (sampleLimit && sampled >= sampleLimit) break;
-      if (page <= totalPages && page <= 40) {
-        const delay = Number(process.env.HCP_PAGE_DELAY_MS || 120);
-        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    } while (page <= totalPages && page <= 40);
+    }
 
     if (process.env.COMPANYCAM_API_TOKEN && getSettings().companyCamEnabled) {
       const { pullCompanyCamPhotos } = await import("./companycam");
