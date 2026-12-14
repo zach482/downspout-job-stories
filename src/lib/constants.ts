@@ -1,3 +1,18 @@
+export type BusinessAddress = {
+  street: string;
+  locality: string;
+  region: string;
+  postalCode: string;
+};
+
+/** Shop address. Not a customer job site, and not derived from GOOGLE_PLACE_ID. */
+export const DEFAULT_BUSINESS_ADDRESS: BusinessAddress = {
+  street: "2300 Nooseneck Hill Rd",
+  locality: "Coventry",
+  region: "RI",
+  postalCode: "02816",
+};
+
 export const COMPANY = {
   name: "Downspout Services",
   phoneDisplay: "(401) 246-7709",
@@ -5,11 +20,22 @@ export const COMPANY = {
   website: "https://www.downspoutservices.com",
   email: "hello@downspoutservices.com",
   area: "Rhode Island",
-  locality: "West Greenwich",
-  region: "RI",
+  street: DEFAULT_BUSINESS_ADDRESS.street,
+  locality: DEFAULT_BUSINESS_ADDRESS.locality,
+  region: DEFAULT_BUSINESS_ADDRESS.region,
+  postalCode: DEFAULT_BUSINESS_ADDRESS.postalCode,
   description:
     "Exterior home services across Rhode Island — roof and house washing, gutter care, window cleaning, paver sealing, and holiday lighting.",
 };
+
+export function businessAddressFromEnv(stored?: Partial<BusinessAddress> | null): BusinessAddress {
+  return {
+    street: process.env.BUSINESS_STREET?.trim() || stored?.street?.trim() || DEFAULT_BUSINESS_ADDRESS.street,
+    locality: process.env.BUSINESS_LOCALITY?.trim() || stored?.locality?.trim() || DEFAULT_BUSINESS_ADDRESS.locality,
+    region: process.env.BUSINESS_REGION?.trim() || stored?.region?.trim() || DEFAULT_BUSINESS_ADDRESS.region,
+    postalCode: process.env.BUSINESS_POSTAL_CODE?.trim() || stored?.postalCode?.trim() || DEFAULT_BUSINESS_ADDRESS.postalCode,
+  };
+}
 
 export const ABSOLUTE_MAX_ZOOM = 18;
 export const DEFAULT_OFFSET_FEET = 250;

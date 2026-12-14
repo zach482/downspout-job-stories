@@ -26,6 +26,13 @@ export function initialsFromAuthor(name: string): string {
   return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
 }
 
+/** Public review byline. "Jane Smith" and "Jane S." both become "J.S." */
+export function publicAuthorInitials(name: string): string {
+  const raw = initialsFromAuthor(name);
+  if (!raw) return "";
+  return `${raw.split("").join(".")}.`;
+}
+
 export function suggestJobId(
   review: { authorName: string; publishedAt: string | null },
   jobs: { id: string; initials: string; completedAt: string | null }[],

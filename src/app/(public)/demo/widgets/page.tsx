@@ -66,9 +66,10 @@ export default async function WidgetDemoPage() {
         <div className="widget-slot">
           <h2>Featured projects</h2>
           <p className="help">
-            <code>#ds-featured-projects</code>
+            <code>#ds-featured-projects</code> with <code>data-examples="1"</code> so the sample stories show here.
+            The marketing site omits that flag and can set <code>data-service</code> and <code>data-limit</code>.
           </p>
-          <div id="ds-featured-projects" />
+          <div id="ds-featured-projects" data-examples="1" data-limit="6" />
         </div>
 
         <div className="widget-slot">

@@ -99,6 +99,29 @@ export const JOB_TYPE_FILTERS: JobTypeFilter[] = [
   { slug: "paver-seal", label: "Paver Seal", icon: "seal", matches: ["paver-sealing"] },
 ];
 
+/**
+ * Stable kebab-case slugs for /projects/<service> and data-service.
+ * `matches` are the label slugs already stored on jobs. Filter chips in
+ * JOB_TYPE_FILTERS (washing, gutter-guard, paver-seal, and the rest) still match too.
+ */
+export const PROJECT_SERVICES: { slug: string; label: string; matches: string[] }[] = [
+  { slug: "roof-wash", label: "Roof Wash", matches: ["roof-wash"] },
+  { slug: "house-wash", label: "House Wash", matches: ["house-wash"] },
+  { slug: "siding-wash", label: "Siding Wash", matches: ["siding-wash"] },
+  { slug: "pressure-washing", label: "Pressure Washing", matches: ["pressure-washing"] },
+  { slug: "gutter-cleaning", label: "Gutter Cleaning", matches: ["gutter-cleaning"] },
+  { slug: "gutter-installation", label: "Gutter Installation", matches: ["gutter-installation"] },
+  { slug: "gutter-guards", label: "Gutter Guards", matches: ["gutter-guard-installation"] },
+  { slug: "window-cleaning", label: "Window Cleaning", matches: ["window-cleaning"] },
+  { slug: "paver-cleaning", label: "Paver Cleaning", matches: ["paver-cleaning"] },
+  { slug: "paver-sealing", label: "Paver Sealing", matches: ["paver-sealing"] },
+  { slug: "patio-cleaning", label: "Patio Cleaning", matches: ["patio-cleaning"] },
+  { slug: "christmas-light-installation", label: "Christmas Light Installation", matches: ["christmas-light-installation"] },
+  { slug: "christmas-light-takedown", label: "Christmas Light Takedown", matches: ["christmas-light-takedown"] },
+  { slug: "christmas-lights", label: "Christmas Lights", matches: ["christmas-lights"] },
+  { slug: "commercial", label: "Commercial", matches: ["commercial"] },
+];
+
 export function serviceSlug(label: string): string {
   return label
     .toLowerCase()
@@ -112,6 +135,8 @@ export function serviceMatches(labels: string[], service: string | undefined): b
   const want = serviceSlug(service);
   const slugs = labels.map((label) => serviceSlug(label));
   if (slugs.includes(want)) return true;
+  const project = PROJECT_SERVICES.find((item) => item.slug === want);
+  if (project && project.matches.some((slug) => slugs.includes(slug))) return true;
   const group = JOB_TYPE_FILTERS.find((item) => item.slug === want);
   return Boolean(group && group.matches.some((slug) => slugs.includes(slug)));
 }

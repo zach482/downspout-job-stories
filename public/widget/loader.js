@@ -1,9 +1,10 @@
 /* Downspout Services embeddable widgets.
    Drop a container into Webflow, then load this script once:
    <div id="ds-job-map" data-town="warwick" data-service="roof-wash"></div>
+   <div id="ds-featured-projects" data-service="house-wash" data-limit="6"></div>
    <div id="ds-neighborhood-widget"></div>
-   <div id="ds-job-carousel"></div>
-   <div id="ds-town-feed" data-town="warwick"></div>
+   <div id="ds-job-carousel" data-service="gutter-cleaning" data-limit="8"></div>
+   <div id="ds-town-feed" data-town="warwick" data-service="window-cleaning" data-limit="4"></div>
    <div id="ds-seo-jobs"></div>
    <script src="https://jobs.downspoutservices.com/widget/loader.js" async></script>
 */
@@ -172,6 +173,12 @@
       encodeURIComponent(body) +
       '">Text</a></div></div>'
     );
+  }
+
+  function attrLimit(host, fallback) {
+    var raw = parseInt(host.getAttribute("data-limit") || "", 10);
+    if (!raw || raw < 1) return fallback;
+    return Math.min(raw, 48);
   }
 
   function esc(value) {
@@ -674,7 +681,7 @@
     var root = shadow(host);
     var town = host.getAttribute("data-town") || "";
     var service = host.getAttribute("data-service") || "";
-    var query = new URLSearchParams({ limit: "12" });
+    var query = new URLSearchParams({ limit: String(attrLimit(host, 12)) });
     if (town) query.set("town", town);
     if (service) query.set("service", service);
     api("/api/public/jobs?" + query.toString())
@@ -708,7 +715,7 @@
     var root = shadow(host);
     var town = host.getAttribute("data-town") || "";
     var service = host.getAttribute("data-service") || "";
-    var query = new URLSearchParams({ limit: "8" });
+    var query = new URLSearchParams({ limit: String(attrLimit(host, 8)) });
     if (town) query.set("town", town);
     if (service) query.set("service", service);
     api("/api/public/jobs?" + query.toString())
@@ -742,7 +749,7 @@
     var service = host.getAttribute("data-service") || "";
     var config = { ctaUrl: "https://www.downspoutservices.com/quote", ctaLabel: "Get a Free Quote", jobTypes: [] };
     function load(nextTown) {
-      var query = new URLSearchParams({ limit: "8" });
+      var query = new URLSearchParams({ limit: String(attrLimit(host, 8)) });
       if (nextTown) query.set("town", nextTown);
       if (service) query.set("service", service);
       api("/api/public/jobs?" + query.toString())
@@ -825,42 +832,51 @@
     var root = shadow(host);
     var town = host.getAttribute("data-town") || "";
     var service = host.getAttribute("data-service") || "";
+    var examples = host.getAttribute("data-examples") === "1";
     var config = { ctaUrl: "https://www.downspoutservices.com/quote", ctaLabel: "Get a Free Quote" };
     api("/api/public/config").then(function (next) { config = next; }).catch(function () {});
-    var query = new URLSearchParams({ limit: "6", showcase: "1" });
+    var query = new URLSearchParams({ limit: String(attrLimit(host, 12)) });
     if (town) query.set("town", town);
     if (service) query.set("service", service);
-    api("/api/public/jobs?" + query.toString())
+    if (examples) query.set("examples", "1");
+    api("/api/public/featured?" + query.toString())
       .then(function (data) {
         var list = document.createElement("div");
         list.className = "feed";
-        (data.jobs || []).forEach(function (job) {
-          api("/api/public/stories/" + encodeURIComponent(job.id)).then(function (payload) {
-            var story = payload.job;
-            var review = (story.reviews && story.reviews[0]) || null;
-            var article = document.createElement("article");
-            article.className = "post";
-            var photo = (story.photos && story.photos[0]) || null;
-            article.innerHTML =
-              (photo ? '<img class="cover" alt="' + esc(photo.alt || story.title) + '" src="' + esc(photo.url) + '">' : "") +
-              "<div class='pad'><h3>" +
-              esc(story.title) +
-              "</h3><div class='muted'>" +
-              esc((story.serviceLabels && story.serviceLabels[0]) || "") +
-              " · " +
-              esc(story.locationLabel) +
-              (story.completedLabel ? " · " + esc(story.completedLabel) : "") +
-              "</div>" +
-              stars(review && review.rating) +
-              "<p>" +
-              esc(story.description || story.excerpt || "") +
-              "</p>" +
-              (review ? "<blockquote class='review'><p>" + esc(review.text) + "</p><div class='muted'>" + esc(review.reviewerName) + " · Google</div></blockquote>" : "") +
-              contactHtml(config, story.town) +
-              "</div>";
-            list.appendChild(article);
-          }).catch(function () {});
+        var projects = data.projects || [];
+        projects.forEach(function (project) {
+          var article = document.createElement("article");
+          article.className = "post";
+          var photo = project.heroPhoto || project.afterPhoto || project.beforePhoto;
+          var review = project.reviewQuote;
+          article.innerHTML =
+            (photo ? '<a href="' + esc(project.storyUrl) + '"><img class="cover" alt="' + esc(photo.alt || project.title) + '" src="' + esc(photo.url) + '"></a>' : "") +
+            "<div class='pad'><h3><a href=\"" +
+            esc(project.storyUrl) +
+            "\">" +
+            esc(project.title) +
+            "</a></h3><div class='muted'>" +
+            esc(project.serviceLabel || "") +
+            (project.isExample ? " · Example" : "") +
+            " · " +
+            esc(project.town + (project.state ? ", " + project.state : "")) +
+            (project.completedDate ? " · " + esc(project.completedDate) : "") +
+            "</div>" +
+            stars(review && review.rating) +
+            "<p>" +
+            esc(project.summary || "") +
+            "</p>" +
+            (review ? "<blockquote class='review'><p>" + esc(review.text) + "</p><div class='muted'>" + esc(review.authorInitials) + " · Google</div></blockquote>" : "") +
+            contactHtml(config, project.town) +
+            "</div>";
+          list.appendChild(article);
         });
+        if (!projects.length) {
+          var empty = document.createElement("p");
+          empty.className = "empty";
+          empty.textContent = "No confirmed projects in this category yet.";
+          list.appendChild(empty);
+        }
         root.appendChild(list);
       })
       .catch(function () {

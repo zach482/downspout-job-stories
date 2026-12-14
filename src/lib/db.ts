@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import Database from "better-sqlite3";
+import { DEFAULT_BUSINESS_ADDRESS } from "./constants";
 
 let singleton: { db: Database.Database; file: string } | null = null;
 
@@ -128,6 +129,10 @@ function migrate(db: Database.Database): void {
     cta_label: "Get a Free Quote",
     phone: "(401) 246-7709",
     companycam_enabled: "false",
+    business_street: DEFAULT_BUSINESS_ADDRESS.street,
+    business_locality: DEFAULT_BUSINESS_ADDRESS.locality,
+    business_region: DEFAULT_BUSINESS_ADDRESS.region,
+    business_postal_code: DEFAULT_BUSINESS_ADDRESS.postalCode,
   };
   const insert = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
   const tx = db.transaction(() => {
@@ -135,6 +140,17 @@ function migrate(db: Database.Database): void {
   });
   tx();
   db.prepare(`UPDATE settings SET value = 'Get a Free Quote' WHERE key = 'cta_label' AND value = 'Get a Free Estimate'`).run();
+  db.prepare(`UPDATE settings SET value = ? WHERE key = 'business_street' AND lower(value) = '785 nooseneck hill rd'`).run(
+    DEFAULT_BUSINESS_ADDRESS.street,
+  );
+  db.prepare(`UPDATE settings SET value = ? WHERE key = 'business_locality' AND value = 'West Greenwich'`).run(
+    DEFAULT_BUSINESS_ADDRESS.locality,
+  );
+  db.prepare(
+    `UPDATE settings SET value = ? WHERE key = 'business_postal_code' AND value = '02817' AND EXISTS (
+      SELECT 1 FROM settings WHERE key = 'business_locality' AND value = ?
+    )`,
+  ).run(DEFAULT_BUSINESS_ADDRESS.postalCode, DEFAULT_BUSINESS_ADDRESS.locality);
   db.prepare(`UPDATE settings SET value = '250' WHERE key = 'privacy_offset_feet' AND value = '500'`).run();
   db.prepare(`UPDATE settings SET value = '18' WHERE key = 'max_zoom' AND value = '15'`).run();
   ensureColumn(db, "jobs", "customer_initials", "TEXT NOT NULL DEFAULT ''");

@@ -1,7 +1,7 @@
-import { COMPANY } from "@/lib/constants";
+import { COMPANY, type BusinessAddress } from "@/lib/constants";
 import { phoneContact } from "@/lib/phone";
 
-export function Footer({ phone }: { phone: string }) {
+export function Footer({ phone, address }: { phone: string; address: BusinessAddress }) {
   const contact = phoneContact(phone);
   return (
     <footer className="site-footer">
@@ -15,6 +15,11 @@ export function Footer({ phone }: { phone: string }) {
             <a href={contact.tel}>{contact.display}</a>
             <br />
             <a href={COMPANY.website}>downspoutservices.com</a>
+          </p>
+          <p>
+            {address.street}
+            <br />
+            {address.locality}, {address.region} {address.postalCode}
           </p>
         </div>
         <div>

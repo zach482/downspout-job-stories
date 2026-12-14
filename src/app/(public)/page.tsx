@@ -24,7 +24,7 @@ export default async function HomePage() {
       <JsonLd
         data={{
           "@context": "https://schema.org",
-          ...localBusiness(phoneE164(settings.phone)),
+          ...localBusiness(phoneE164(settings.phone), settings.address),
           description: COMPANY.description,
         }}
       />
