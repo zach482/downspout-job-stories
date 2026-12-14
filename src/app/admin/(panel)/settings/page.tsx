@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { SettingsPanel } from "@/components/admin/settings-panel";
+import { diskUsage } from "@/lib/disk";
 import { canonicalBase } from "@/lib/http";
 import { listTowns, statusCounts } from "@/lib/jobs";
 import { PROJECT_SERVICES } from "@/lib/services";
@@ -19,12 +20,17 @@ export default async function SettingsPage() {
     (host && (host.includes("localhost") || host.startsWith("127.")) ? "http" : "https");
   const appUrl = host ? `${proto}://${host}` : canonicalBase();
   const settings = getSettings();
+  const disk = diskUsage();
+  const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
   return (
     <>
       <p className="kicker">Integration</p>
       <h1 className="display" style={{ marginTop: 0 }}>
         Settings
       </h1>
+      <p className="help">
+        Disk {mb(disk.usedBytes)} used, {mb(disk.freeBytes)} free on {disk.path}. Photo downloads pause under 1 GB free.
+      </p>
       <SettingsPanel
         settings={settings}
         sync={latestSyncRun()}

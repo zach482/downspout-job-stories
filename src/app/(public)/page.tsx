@@ -3,6 +3,7 @@ import { JsonLd } from "@/components/json-ld";
 import { COMPANY } from "@/lib/constants";
 import { canonicalBase } from "@/lib/http";
 import { listPublicCards, listTowns, statusCounts } from "@/lib/jobs";
+import { bootDisk } from "@/lib/disk";
 import { ensureReady } from "@/lib/ready";
 import { phoneE164 } from "@/lib/phone";
 import { localBusiness } from "@/lib/schema";
@@ -11,6 +12,10 @@ import { getSettings } from "@/lib/settings";
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
+  const disk = await bootDisk();
+  if (disk !== "ready") {
+    return <p>Freeing disk space.</p>;
+  }
   await ensureReady();
   const base = canonicalBase();
   const settings = getSettings();

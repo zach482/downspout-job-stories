@@ -49,14 +49,14 @@ export async function blurRegions(jpeg: Buffer, boxes: VisionBox[]): Promise<Buf
     const blurred = await sharp(base).extract({ left, top, width: cropW, height: cropH }).blur(18).toBuffer();
     layers.push({ input: blurred, left, top });
   }
-  return sharp(base).composite(layers).jpeg({ quality: 86 }).toBuffer();
+  return sharp(base).composite(layers).jpeg({ quality: 80, progressive: true }).toBuffer();
 }
 
 async function cover(jpeg: Buffer, width: number, height: number): Promise<Buffer> {
   return sharp(jpeg, { failOn: "none" })
     .rotate()
     .resize(width, height, { fit: "cover", position: "centre" })
-    .jpeg({ quality: 86 })
+    .jpeg({ quality: 80, progressive: true })
     .toBuffer();
 }
 
@@ -98,7 +98,7 @@ export async function renderBeforeAfter(before: Buffer, after: Buffer): Promise<
       { input: right, left: SIDE_W / 2, top: 0 },
       { input: overlay, left: 0, top: 0 },
     ])
-    .jpeg({ quality: 86 })
+    .jpeg({ quality: 80, progressive: true })
     .toBuffer();
   return { buffer, width: SIDE_W, height: SIDE_H };
 }
@@ -118,7 +118,7 @@ export async function renderSocial(before: Buffer, after: Buffer): Promise<{ buf
       { input: bottom, left: 0, top: SOCIAL / 2 },
       { input: overlay, left: 0, top: 0 },
     ])
-    .jpeg({ quality: 86 })
+    .jpeg({ quality: 80, progressive: true })
     .toBuffer();
   return { buffer, width: SOCIAL, height: SOCIAL };
 }
