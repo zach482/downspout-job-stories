@@ -1,6 +1,8 @@
 import { isAdminRequest } from "@/lib/auth";
+import { getDb } from "@/lib/db";
 import { json, publicBase, unauthorized } from "@/lib/http";
 import { applyPhotoAction } from "@/lib/jobs";
+import { rebuildComposites } from "@/lib/pairing";
 import { ensureReady } from "@/lib/ready";
 
 export const runtime = "nodejs";
@@ -20,5 +22,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     publicBase(req),
   );
   if (!photos) return json({ error: "Photo not found" }, 404);
+  const owner = getDb().prepare(`SELECT job_id FROM photos WHERE id = ?`).get(id) as { job_id: string } | undefined;
+  if (owner && body.action !== "hide" && body.action !== "unhide") {
+    await rebuildComposites(owner.job_id).catch(() => undefined);
+  }
   return json({ photos });
 }

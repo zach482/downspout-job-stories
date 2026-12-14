@@ -1,6 +1,8 @@
 import { PhotoPairing } from "@/components/admin/photo-pairing";
+import { VisionActions } from "@/components/admin/vision-actions";
 import { canonicalBase } from "@/lib/http";
 import { listAdminJobs, statusCounts, type JobStatus } from "@/lib/jobs";
+import { latestVisionRun } from "@/lib/pairing";
 import { ensureReady } from "@/lib/ready";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +41,7 @@ export default async function QueuePage({
           Sync & settings
         </a>
       </div>
+      {status === "draft" ? <VisionActions initial={latestVisionRun()} /> : null}
       <div className="tabs">
         {TABS.map((tab) => (
           <a key={tab.id} className={tab.id === status ? "active" : ""} href={`/admin?status=${tab.id}`}>
@@ -67,7 +70,15 @@ export default async function QueuePage({
               </div>
               {job.photos.length ? (
                 <div style={{ marginTop: 10 }}>
-                  <PhotoPairing compact photos={job.photos} />
+                  <PhotoPairing
+                    compact
+                    jobId={job.id}
+                    photos={job.photos}
+                    confidence={job.pairConfidence}
+                    reason={job.pairReason}
+                    beforeAfterUrl={job.beforeAfterUrl}
+                    socialUrl={job.socialUrl}
+                  />
                 </div>
               ) : null}
             </div>

@@ -94,7 +94,7 @@ describe("Housecall Pro photos", () => {
     const second = await ingestHcpJob(job, { download, source: "hcp" });
     expect(first.photosSaved).toBe(2);
     expect(second.photosSaved).toBe(0);
-    const rows = getDb().prepare(`SELECT id, storage_key, role_confirmed, suggested_role FROM photos ORDER BY sort_order`).all() as {
+    const rows = getDb().prepare(`SELECT id, storage_key, role_confirmed, suggested_role FROM photos WHERE COALESCE(asset_kind, '') = '' ORDER BY sort_order`).all() as {
       id: string;
       storage_key: string;
       role_confirmed: number;

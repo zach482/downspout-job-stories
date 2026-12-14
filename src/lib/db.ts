@@ -167,6 +167,30 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "photos", "hidden", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "photos", "review_flag", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "photos", "vision_label", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "vision_boxes", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "asset_kind", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "pair_before_id", "TEXT");
+  ensureColumn(db, "jobs", "pair_after_id", "TEXT");
+  ensureColumn(db, "jobs", "pair_hero_id", "TEXT");
+  ensureColumn(db, "jobs", "pair_confidence", "REAL");
+  ensureColumn(db, "jobs", "pair_reason", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "vision_status", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "vision_model", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "jobs", "vision_cost_usd", "REAL");
+  ensureColumn(db, "jobs", "vision_error", "TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS vision_runs (
+      id TEXT PRIMARY KEY,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      status TEXT NOT NULL,
+      jobs_seen INTEGER NOT NULL DEFAULT 0,
+      jobs_paired INTEGER NOT NULL DEFAULT 0,
+      photos_seen INTEGER NOT NULL DEFAULT 0,
+      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      error TEXT
+    );
+  `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_photos_hash ON photos(job_id, content_hash);`);
   db.prepare(
     `UPDATE photos SET role_confirmed = 1

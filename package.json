@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "sync": "tsx src/scripts/sync.ts",
+    "vision": "tsx src/scripts/vision.ts",
     "companycam": "tsx src/scripts/companycam.ts",
     "seed": "tsx src/scripts/seed.ts",
     "postinstall": "node scripts/copy-vendor.mjs"
