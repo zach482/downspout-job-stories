@@ -56,6 +56,14 @@ export type PhotoRow = {
   width: number | null;
   height: number | null;
   alt: string;
+  content_hash: string;
+  captured_at: string | null;
+  suggested_role: string;
+  suggestion_reason: string;
+  role_confirmed: number;
+  hidden: number;
+  review_flag: string;
+  vision_label: string;
   created_at: string;
 };
 
@@ -142,6 +150,12 @@ export type AdminPhoto = {
   alt: string;
   width: number | null;
   height: number | null;
+  suggestedRole: string;
+  suggestionReason: string;
+  roleConfirmed: boolean;
+  hidden: boolean;
+  reviewFlag: string;
+  capturedAt: string | null;
 };
 
 export type AdminReview = PublicReview & { id: string };
@@ -349,9 +363,14 @@ function coverOf(photos: PhotoRow[]): PhotoRow | null {
   return photos.find((photo) => photo.is_cover) || photos[0] || null;
 }
 
+function publicPhotos(photos: PhotoRow[]): PhotoRow[] {
+  return photos.filter((photo) => photo.hidden !== 1 && photo.role_confirmed === 1);
+}
+
 export function toPublicCard(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[], base: string): PublicCard {
+  const visible = publicPhotos(photos);
   const publicReviews = combinedReviews(row, reviews);
-  const cover = coverOf(photos);
+  const cover = coverOf(visible);
   const serviceLabels = labelsOf(row);
   const text = publicText(row);
   return {
@@ -383,7 +402,7 @@ export function toPublicJob(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[
   return {
     ...card,
     description: text,
-    photos: photos.map((photo) => ({
+    photos: publicPhotos(photos).map((photo) => ({
       id: photo.id,
       url: mediaUrl(base, photo.id),
       isCover: photo.is_cover === 1,
@@ -609,6 +628,25 @@ export function statusCounts(): Record<JobStatus, number> {
   return counts;
 }
 
+function toAdminPhoto(photo: PhotoRow, base: string): AdminPhoto {
+  return {
+    id: photo.id,
+    url: mediaUrl(base, photo.id),
+    isCover: photo.is_cover === 1,
+    role: photo.role,
+    sortOrder: photo.sort_order,
+    alt: photo.alt,
+    width: photo.width,
+    height: photo.height,
+    suggestedRole: photo.suggested_role || "",
+    suggestionReason: photo.suggestion_reason || "",
+    roleConfirmed: photo.role_confirmed === 1,
+    hidden: photo.hidden === 1,
+    reviewFlag: photo.review_flag || "",
+    capturedAt: photo.captured_at,
+  };
+}
+
 function toAdmin(row: JobRow, base: string): AdminJob {
   const settings = getSettings();
   const photos = loadPhotos([row.id]).get(row.id) || [];
@@ -652,16 +690,7 @@ function toAdmin(row: JobRow, base: string): AdminJob {
     curated: row.curated === 1,
     source: row.source,
     href: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
-    photos: photos.map((photo) => ({
-      id: photo.id,
-      url: mediaUrl(base, photo.id),
-      isCover: photo.is_cover === 1,
-      role: photo.role,
-      sortOrder: photo.sort_order,
-      alt: photo.alt,
-      width: photo.width,
-      height: photo.height,
-    })),
+    photos: photos.map((photo) => toAdminPhoto(photo, base)),
     reviews: reviews.map((review) => ({ id: review.id, ...toReview(review) })),
   };
 }
@@ -856,6 +885,17 @@ export function findPhotoByAttachment(jobId: string, attachmentId: string): Phot
     .get(jobId, attachmentId) as PhotoRow | undefined;
 }
 
+export function findPhotoByHash(jobId: string, hash: string): PhotoRow | undefined {
+  if (!hash) return undefined;
+  return getDb()
+    .prepare(`SELECT * FROM photos WHERE job_id = ? AND content_hash = ?`)
+    .get(jobId, hash) as PhotoRow | undefined;
+}
+
+export function storeLineItems(jobId: string, names: string[]): void {
+  getDb().prepare(`UPDATE jobs SET line_items = ? WHERE id = ?`).run(JSON.stringify(names.slice(0, 40)), jobId);
+}
+
 export function addPhoto(input: {
   jobId: string;
   storageKey: string;
@@ -864,17 +904,26 @@ export function addPhoto(input: {
   width: number;
   height: number;
   alt: string;
+  contentHash?: string;
+  capturedAt?: string | null;
+  suggestedRole?: string;
+  suggestionReason?: string;
+  roleConfirmed?: boolean;
+  makeCover?: boolean;
+  reviewFlag?: string;
+  visionLabel?: string;
 }): string {
   const db = getDb();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const existing = db.prepare(`SELECT COUNT(*) AS c FROM photos WHERE job_id = ?`).get(input.jobId) as { c: number };
   const sort = existing.c;
-  const isCover = existing.c === 0 ? 1 : 0;
+  const isCover = input.makeCover ? 1 : 0;
   db.prepare(
     `INSERT INTO photos (
-      id, job_id, storage_key, is_cover, role, sort_order, hcp_attachment_id, width, height, alt, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, job_id, storage_key, is_cover, role, sort_order, hcp_attachment_id, width, height, alt,
+      content_hash, captured_at, suggested_role, suggestion_reason, role_confirmed, hidden, review_flag, vision_label, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
   ).run(
     id,
     input.jobId,
@@ -886,9 +935,40 @@ export function addPhoto(input: {
     input.width,
     input.height,
     input.alt,
+    input.contentHash || "",
+    input.capturedAt || null,
+    input.suggestedRole || "",
+    input.suggestionReason || "",
+    input.roleConfirmed ? 1 : 0,
+    input.reviewFlag || "",
+    input.visionLabel || "",
     now,
   );
   return id;
+}
+
+export function applyPhotoAction(
+  photoId: string,
+  action: "before" | "after" | "general" | "hero" | "hide" | "unhide",
+  base: string,
+): AdminPhoto[] | null {
+  const db = getDb();
+  const photo = db.prepare(`SELECT * FROM photos WHERE id = ?`).get(photoId) as PhotoRow | undefined;
+  if (!photo) return null;
+  if (action === "hide") {
+    db.prepare(`UPDATE photos SET hidden = 1, is_cover = 0 WHERE id = ?`).run(photoId);
+  } else if (action === "unhide") {
+    db.prepare(`UPDATE photos SET hidden = 0 WHERE id = ?`).run(photoId);
+  } else if (action === "hero") {
+    db.prepare(`UPDATE photos SET is_cover = 0 WHERE job_id = ?`).run(photo.job_id);
+    db.prepare(`UPDATE photos SET is_cover = 1, hidden = 0, role_confirmed = 1 WHERE id = ?`).run(photoId);
+  } else {
+    if (action === "before" || action === "after") {
+      db.prepare(`UPDATE photos SET role = 'general' WHERE job_id = ? AND role = ? AND id != ?`).run(photo.job_id, action, photoId);
+    }
+    db.prepare(`UPDATE photos SET role = ?, role_confirmed = 1, hidden = 0 WHERE id = ?`).run(action, photoId);
+  }
+  return (loadPhotos([photo.job_id]).get(photo.job_id) || []).map((item) => toAdminPhoto(item, base));
 }
 
 export type AdminUpdate = {
@@ -929,6 +1009,12 @@ export function updateAdminJob(id: string, input: AdminUpdate, base: string): Ad
     : labelsOf(existing);
   const pinMode = input.pinMode === "town_center" || input.pinMode === "offset" ? input.pinMode : existing.pin_mode;
   const status = input.status && ["draft", "published", "hidden"].includes(input.status) ? input.status : existing.status;
+  if (status === "published") {
+    const pending = db.prepare(`SELECT COUNT(*) AS c FROM photos WHERE job_id = ? AND hidden = 0 AND role_confirmed = 0`).get(id) as {
+      c: number;
+    };
+    if (pending.c > 0) throw new ValidationError("Confirm or hide each photo before publishing.");
+  }
   const showcase = input.isShowcase === undefined ? existing.is_showcase : input.isShowcase ? 1 : 0;
   const now = new Date().toISOString();
 

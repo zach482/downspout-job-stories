@@ -22,6 +22,7 @@ type Props = {
     ctaUrl: string;
     ctaLabel: string;
     phone: string;
+    companyCamEnabled: boolean;
   };
   sync: SyncRun;
   syncRunning: boolean;
@@ -261,9 +262,20 @@ export function SettingsPanel(props: Props) {
         <div className="side-card">
           <h2>CompanyCam photos</h2>
           <p className="help">
+            Housecall Pro is the photo source on the hourly sync. CompanyCam stays off unless you enable it. A manual pull still stores photos as suggestions until someone confirms them.
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.companyCamEnabled}
+              onChange={(event) => setSettings({ ...settings, companyCamEnabled: event.target.checked })}
+            />{" "}
+            Include CompanyCam on the hourly sync
+          </label>
+          <p className="help">
             {props.companyCamConfigured
-              ? "COMPANYCAM_API_TOKEN is set. Pull matches projects to jobs by address and capture date, then stores photos with GPS removed."
-              : "Optional. Set COMPANYCAM_API_TOKEN to pull project photos onto the matching Housecall Pro job. Nothing is sent to CompanyCam."}
+              ? "COMPANYCAM_API_TOKEN is set."
+              : "Set COMPANYCAM_API_TOKEN before a pull can run. Nothing is sent to CompanyCam."}
           </p>
           <button className="ghost" type="button" disabled={!props.companyCamConfigured} onClick={pullCompanyCam}>
             Pull CompanyCam photos

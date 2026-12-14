@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { PhotoPairing } from "@/components/admin/photo-pairing";
 import { SERVICE_CATALOG } from "@/lib/services";
 
 type Photo = {
@@ -11,6 +12,12 @@ type Photo = {
   role: "before" | "after" | "general";
   sortOrder: number;
   alt: string;
+  suggestedRole?: string;
+  suggestionReason?: string;
+  roleConfirmed?: boolean;
+  hidden?: boolean;
+  reviewFlag?: string;
+  capturedAt?: string | null;
 };
 
 type Review = {
@@ -55,7 +62,7 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
   const [labels, setLabels] = useState<string[]>(job.serviceLabels);
   const [showcase, setShowcase] = useState(job.isShowcase);
   const [pinMode, setPinMode] = useState(job.pinMode);
-  const [photos, setPhotos] = useState<Photo[]>(job.photos);
+  const photos = job.photos;
   const existing = job.reviews[0];
   const [includeReview, setIncludeReview] = useState(Boolean(existing));
   const [review, setReview] = useState<Review>({
@@ -76,15 +83,6 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
     setLabels((current) => (current.includes(label) ? current.filter((item) => item !== label) : [...current, label]));
   }
 
-  function move(index: number, direction: -1 | 1) {
-    const next = [...photos];
-    const target = index + direction;
-    if (target < 0 || target >= next.length) return;
-    const [item] = next.splice(index, 1);
-    next.splice(target, 0, item);
-    setPhotos(next);
-  }
-
   async function save(status: Job["status"]) {
     setBusy(true);
     setError("");
@@ -99,12 +97,6 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
         isShowcase: showcase,
         pinMode,
         status,
-        photos: photos.map((photo, index) => ({
-          id: photo.id,
-          role: photo.role,
-          isCover: photo.isCover,
-          sortOrder: index,
-        })),
         review: includeReview ? review : null,
       }),
     });
@@ -190,49 +182,20 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
             </label>
           ))}
         </div>
-        <div className="photo-admin" style={{ marginTop: "1rem" }}>
-          {photos.map((photo, index) => (
-            <article key={photo.id}>
-              <img src={photo.url} alt={photo.alt} />
-              <div className="controls">
-                <select
-                  value={photo.role}
-                  onChange={(event) =>
-                    setPhotos((current) =>
-                      current.map((item) =>
-                        item.id === photo.id ? { ...item, role: event.target.value as Photo["role"] } : item,
-                      ),
-                    )
-                  }
-                >
-                  <option value="before">Before</option>
-                  <option value="after">After</option>
-                  <option value="general">General</option>
-                </select>
-                <label>
-                  <input
-                    type="radio"
-                    name="cover"
-                    checked={photo.isCover}
-                    onChange={() =>
-                      setPhotos((current) => current.map((item) => ({ ...item, isCover: item.id === photo.id })))
-                    }
-                  />{" "}
-                  Cover
-                </label>
-                <div className="actions">
-                  <button type="button" className="ghost" onClick={() => move(index, -1)}>
-                    Left
-                  </button>
-                  <button type="button" className="ghost" onClick={() => move(index, 1)}>
-                    Right
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
-        {photos.length === 0 ? <p className="help">No photos yet. The next Housecall Pro sync can add them.</p> : null}
+        <PhotoPairing
+          photos={photos.map((photo) => ({
+            id: photo.id,
+            url: photo.url,
+            isCover: photo.isCover,
+            role: photo.role,
+            suggestedRole: photo.suggestedRole || "",
+            suggestionReason: photo.suggestionReason || "",
+            roleConfirmed: Boolean(photo.roleConfirmed),
+            hidden: Boolean(photo.hidden),
+            reviewFlag: photo.reviewFlag || "",
+            capturedAt: photo.capturedAt || null,
+          }))}
+        />
       </div>
       <div>
         <div className="side-card">
@@ -241,7 +204,7 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
           </p>
           {job.source === "seed" ? (
             <p className="help">
-              Example story, using the sample photos. Remove these from Settings once real Housecall Pro and CompanyCam photos are in.
+              Example story, using the sample photos. Remove these from Settings once real Housecall Pro photos are in.
             </p>
           ) : null}
           <p className="help">Tags from Housecall Pro: {job.hcpTags.join(", ") || "none"}</p>

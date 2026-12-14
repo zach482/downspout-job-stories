@@ -116,13 +116,17 @@ describe("CompanyCam photo matching", () => {
     expect(result.photosSaved).toBe(1);
     expect(result.matchedProjects).toBe(1);
 
-    const photos = getDb().prepare(`SELECT hcp_attachment_id, storage_key, role FROM photos`).all() as {
+    const photos = getDb().prepare(`SELECT hcp_attachment_id, storage_key, role, suggested_role, role_confirmed FROM photos`).all() as {
       hcp_attachment_id: string;
       storage_key: string;
       role: string;
+      suggested_role: string;
+      role_confirmed: number;
     }[];
     expect(photos.map((photo) => photo.hcp_attachment_id)).toEqual(["cc:near"]);
-    expect(photos[0].role).toBe("after");
+    expect(photos[0].suggested_role).toBe("after");
+    expect(photos[0].role_confirmed).toBe(0);
+    expect(photos[0].role).toBe("general");
     const stored = fs.readFileSync(path.join(dir, "uploads", photos[0].storage_key));
     expect(bufferHasExif(stored)).toBe(false);
     expect(stored.includes(Buffer.from(NAME))).toBe(false);

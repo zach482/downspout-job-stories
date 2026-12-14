@@ -1,3 +1,4 @@
+import { PhotoPairing } from "@/components/admin/photo-pairing";
 import { canonicalBase } from "@/lib/http";
 import { listAdminJobs, statusCounts, type JobStatus } from "@/lib/jobs";
 import { ensureReady } from "@/lib/ready";
@@ -64,6 +65,11 @@ export default async function QueuePage({
                   </span>
                 ))}
               </div>
+              {job.photos.length ? (
+                <div style={{ marginTop: 10 }}>
+                  <PhotoPairing compact photos={job.photos} />
+                </div>
+              ) : null}
             </div>
             <a className="button ghost" href={`/admin/jobs/${job.id}`}>
               Edit

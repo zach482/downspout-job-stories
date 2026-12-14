@@ -1,8 +1,9 @@
 import crypto from "crypto";
 import { getDb } from "./db";
-import { stripImageMetadata } from "./exif";
+import { readCaptureTime, stripImageMetadata } from "./exif";
 import {
   attachmentKey,
+  customerSecrets,
   isImagePayload,
   liveHcpClient,
   roleFromFilename,
@@ -13,12 +14,18 @@ import { verifyWebhookSignature } from "./hcp-signature";
 import {
   addPhoto,
   findPhotoByAttachment,
+  findPhotoByHash,
   getJobRowByHcpId,
   mapHcpJob,
+  storeLineItems,
   unpublishByHcpId,
   upsertMappedJob,
 } from "./jobs";
+import { flagForFileType, suggestPhotoRole } from "./photo-role";
+import { getSettings } from "./settings";
 import { putStoredObject } from "./storage";
+import { scrubText } from "./text";
+import { reviewPhotoWithGrok } from "./vision";
 
 export type SyncRun = {
   id: string;
@@ -80,24 +87,54 @@ export function kickoffBackfill(trigger: "admin" | "cli" | "cron"): { ok: boolea
   return { ok: true, alreadyRunning: false };
 }
 
-export async function saveJobPhotos(job: HcpJob, jobId: string, download: HcpClient["download"]): Promise<number> {
-  const attachments = job.attachments || [];
+export async function saveJobPhotos(
+  job: HcpJob,
+  jobId: string,
+  download: HcpClient["download"],
+  options?: { source?: string },
+): Promise<number> {
+  const attachments = (job.attachments || []).filter((attachment) => attachment?.url);
   let saved = 0;
   for (let index = 0; index < attachments.length; index += 1) {
     const attachment = attachments[index];
-    if (!attachment?.url) continue;
     const key = attachmentKey(job.id, attachment, index);
     if (findPhotoByAttachment(jobId, key)) continue;
     try {
-      const file = await download(attachment.url);
+      const file = await download(attachment.url || "");
       if (!file) continue;
-      if (!isImagePayload(attachment.file_name, attachment.file_type, file.contentType, file.body)) continue;
+      if (!isImagePayload(undefined, attachment.file_type, file.contentType, file.body)) continue;
+      const contentHash = crypto.createHash("sha256").update(file.body).digest("hex");
+      if (findPhotoByHash(jobId, contentHash)) continue;
+      const capturedAt = await readCaptureTime(file.body);
       const stripped = await stripImageMetadata(file.body);
       const storageKey = `photos/${crypto.randomUUID()}.jpg`;
       await putStoredObject(storageKey, stripped.buffer, "image/jpeg");
-      const role = roleFromFilename(attachment.file_name);
+      const example = options?.source === "seed";
+      const seededRole = example ? roleFromFilename(attachment.file_name) : "general";
+      const suggestion = example
+        ? { role: seededRole, reason: "Example photo" }
+        : suggestPhotoRole({
+            capturedAt,
+            completedAt: job.work_timestamps?.completed_at || job.schedule?.scheduled_end || null,
+            index,
+            count: attachments.length,
+          });
+      let reviewFlag = example ? "" : flagForFileType(attachment.file_type, file.contentType);
+      let visionLabel = "";
+      if (!example && process.env.XAI_API_KEY) {
+        const vision = await reviewPhotoWithGrok(stripped.buffer).catch(() => null);
+        if (vision) {
+          visionLabel = vision.label;
+          if (suggestion.role === "general" && (vision.label === "before" || vision.label === "after")) {
+            suggestion.role = vision.label;
+            suggestion.reason = "Grok vision suggestion. A person still has to confirm it.";
+          }
+          if (vision.flags.length) reviewFlag = [reviewFlag, ...vision.flags].filter(Boolean).join(",");
+        }
+      }
       const row = getJobRowByHcpId(job.id);
       const title = row?.title || "Completed project";
+      const role = example ? seededRole : "general";
       const alt =
         role === "before" ? `Before photo of ${title}` : role === "after" ? `After photo of ${title}` : `Photo of ${title}`;
       addPhoto({
@@ -108,6 +145,14 @@ export async function saveJobPhotos(job: HcpJob, jobId: string, download: HcpCli
         width: stripped.width,
         height: stripped.height,
         alt,
+        contentHash,
+        capturedAt,
+        suggestedRole: suggestion.role,
+        suggestionReason: suggestion.reason,
+        roleConfirmed: example,
+        makeCover: example && index === 0,
+        reviewFlag,
+        visionLabel,
       });
       saved += 1;
     } catch (error) {
@@ -125,7 +170,13 @@ function attachmentLooksLikeImage(fileName: string | undefined, fileType: string
 
 export async function ingestHcpJob(
   job: HcpJob,
-  options?: { source?: string; download?: HcpClient["download"]; photos?: boolean; forceDraft?: boolean },
+  options?: {
+    source?: string;
+    download?: HcpClient["download"];
+    photos?: boolean;
+    forceDraft?: boolean;
+    lineItems?: () => Promise<string[]>;
+  },
 ): Promise<{ id: string; created: boolean; status: string; photosSaved: number; skipped?: boolean }> {
   const mapped = mapHcpJob(job);
   if (!mapped) return { id: "", created: false, status: "skipped", photosSaved: 0, skipped: true };
@@ -135,7 +186,15 @@ export async function ingestHcpJob(
   }
   const download = options?.download;
   const photosSaved =
-    options?.photos === false || !download ? 0 : await saveJobPhotos(job, saved.id, download);
+    options?.photos === false || !download ? 0 : await saveJobPhotos(job, saved.id, download, { source: options?.source });
+  if (saved.id && options?.lineItems) {
+    try {
+      const names = (await options.lineItems()).map((name) => scrubText(name, customerSecrets(job))).filter(Boolean);
+      if (names.length) storeLineItems(saved.id, names);
+    } catch (error) {
+      console.error(`Skipped line items for ${job.id}: ${error instanceof Error ? error.message : "request failed"}`);
+    }
+  }
   return { id: saved.id, created: saved.created, status: saved.status, photosSaved };
 }
 
@@ -174,6 +233,7 @@ export async function runBackfill(
           download: client.download,
           source: "hcp",
           forceDraft: options?.forceDraft || Boolean(sampleLimit),
+          lineItems: client.getLineItems ? () => client.getLineItems!(job.id) : undefined,
         });
         if (!result.skipped) {
           jobsUpserted += 1;
@@ -195,7 +255,7 @@ export async function runBackfill(
       }
     } while (page <= totalPages && page <= 40);
 
-    if (process.env.COMPANYCAM_API_TOKEN) {
+    if (process.env.COMPANYCAM_API_TOKEN && getSettings().companyCamEnabled) {
       const { pullCompanyCamPhotos } = await import("./companycam");
       const companyCam = await pullCompanyCamPhotos();
       photosSaved += companyCam.photosSaved;

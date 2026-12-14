@@ -41,8 +41,29 @@ export type HcpJob = {
 export type HcpClient = {
   listCompletedJobs: (page: number) => Promise<{ jobs: HcpJob[]; page: number; totalPages: number }>;
   getJob: (id: string) => Promise<HcpJob>;
+  getLineItems?: (id: string) => Promise<string[]>;
   download: (url: string) => Promise<{ body: Buffer; contentType: string } | null>;
 };
+
+export function lineItemNames(data: unknown): string[] {
+  const record = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  const raw = Array.isArray(data)
+    ? data
+    : Array.isArray(record.line_items)
+      ? record.line_items
+      : Array.isArray(record.data)
+        ? record.data
+        : [];
+  const names: string[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const name = typeof row.name === "string" ? row.name : typeof row.description === "string" ? row.description : "";
+    const trimmed = name.trim();
+    if (trimmed) names.push(trimmed.slice(0, 160));
+  }
+  return names.slice(0, 40);
+}
 
 const HCP_BASE = "https://api.housecallpro.com";
 
@@ -119,6 +140,10 @@ export function liveHcpClient(): HcpClient {
       if (!job) throw new Error("Housecall Pro did not return a job");
       return job;
     },
+    async getLineItems(id: string) {
+      const data = await hcpGet(`/jobs/${encodeURIComponent(id)}/line_items`, new URLSearchParams());
+      return lineItemNames(data);
+    },
     download: downloadAttachment,
   };
 }
@@ -151,10 +176,7 @@ export function roleFromFilename(name: string | undefined): "before" | "after" |
 
 export function attachmentKey(jobId: string, attachment: HcpAttachment, index: number): string {
   if (attachment.id) return attachment.id;
-  if (attachment.file_name) {
-    return crypto.createHash("sha256").update(`${jobId}:${attachment.file_name}`).digest("hex").slice(0, 24);
-  }
-  return `${jobId}:${index}`;
+  return crypto.createHash("sha256").update(`${jobId}:${index}:${attachment.file_type || "image"}`).digest("hex").slice(0, 24);
 }
 
 export function customerSecrets(job: HcpJob): string[] {

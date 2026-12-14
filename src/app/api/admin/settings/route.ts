@@ -41,6 +41,7 @@ export async function PUT(req: Request) {
     ctaUrl?: string;
     ctaLabel?: string;
     phone?: string;
+    companyCamEnabled?: boolean;
   };
   updateSettings({
     privacyOffsetFeet: body.privacyOffsetFeet,
@@ -49,6 +50,7 @@ export async function PUT(req: Request) {
     ctaUrl: body.ctaUrl,
     ctaLabel: body.ctaLabel,
     phone: body.phone,
+    companyCamEnabled: body.companyCamEnabled,
   });
   return json(payload());
 }

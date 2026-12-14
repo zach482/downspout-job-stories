@@ -183,11 +183,14 @@ export async function pullCompanyCamPhotos(client: CompanyCamClient = liveCompan
           addPhoto({
             jobId,
             storageKey,
-            role,
+            role: "general",
             attachmentId,
             width: stripped.width,
             height: stripped.height,
-            alt: role === "before" ? `Before photo of ${title}` : role === "after" ? `After photo of ${title}` : `Photo of ${title}`,
+            alt: `Photo of ${title}`,
+            suggestedRole: role,
+            suggestionReason: "CompanyCam note. Confirm it before it can publish.",
+            roleConfirmed: false,
           });
           photosSaved += 1;
         } catch (error) {

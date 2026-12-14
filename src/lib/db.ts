@@ -127,6 +127,7 @@ function migrate(db: Database.Database): void {
     cta_url: "https://www.downspoutservices.com",
     cta_label: "Get a Free Quote",
     phone: "(401) 246-7709",
+    companycam_enabled: "false",
   };
   const insert = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
   const tx = db.transaction(() => {
@@ -141,6 +142,25 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "jobs", "summary", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "jobs", "summary_status", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "jobs", "compare_mode", "TEXT NOT NULL DEFAULT 'slider'");
+  ensureColumn(db, "jobs", "line_items", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "photos", "content_hash", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "captured_at", "TEXT");
+  ensureColumn(db, "photos", "suggested_role", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "suggestion_reason", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "role_confirmed", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "photos", "hidden", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "photos", "review_flag", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "vision_label", "TEXT NOT NULL DEFAULT ''");
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_photos_hash ON photos(job_id, content_hash);`);
+  db.prepare(
+    `UPDATE photos SET role_confirmed = 1
+     WHERE role_confirmed = 0 AND job_id IN (SELECT id FROM jobs WHERE source = 'seed' OR hcp_job_id LIKE 'seed_%')`,
+  ).run();
+  db.prepare(
+    `UPDATE photos SET suggested_role = role, suggestion_reason = 'Example photo'
+     WHERE suggested_role = '' AND role IN ('before', 'after')
+       AND job_id IN (SELECT id FROM jobs WHERE source = 'seed' OR hcp_job_id LIKE 'seed_%')`,
+  ).run();
   db.exec(`
     CREATE TABLE IF NOT EXISTS google_reviews (
       id TEXT PRIMARY KEY,

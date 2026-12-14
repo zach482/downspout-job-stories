@@ -9,6 +9,7 @@ export type AppSettings = {
   ctaUrl: string;
   ctaLabel: string;
   phone: string;
+  companyCamEnabled: boolean;
 };
 
 export function getSettings(): AppSettings {
@@ -22,6 +23,7 @@ export function getSettings(): AppSettings {
     ctaUrl: map.get("cta_url") || "https://www.downspoutservices.com",
     ctaLabel: map.get("cta_label") || "Get a Free Quote",
     phone: formatPhoneDisplay(map.get("phone") || DEFAULT_PHONE_DISPLAY),
+    companyCamEnabled: map.get("companycam_enabled") === "true",
   };
 }
 
@@ -35,6 +37,7 @@ export function updateSettings(input: Partial<AppSettings>): AppSettings {
     ctaUrl: (input.ctaUrl ?? current.ctaUrl).trim() || current.ctaUrl,
     ctaLabel: (input.ctaLabel ?? current.ctaLabel).trim() || current.ctaLabel,
     phone: formatPhoneDisplay((input.phone ?? current.phone).trim() || current.phone),
+    companyCamEnabled: input.companyCamEnabled ?? current.companyCamEnabled,
   };
   const upsert = db.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -46,6 +49,7 @@ export function updateSettings(input: Partial<AppSettings>): AppSettings {
     upsert.run("cta_url", next.ctaUrl);
     upsert.run("cta_label", next.ctaLabel);
     upsert.run("phone", next.phone);
+    upsert.run("companycam_enabled", next.companyCamEnabled ? "true" : "false");
   });
   tx();
   return next;
