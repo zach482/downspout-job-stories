@@ -41,6 +41,15 @@ export type JobRow = {
   summary: string;
   summary_status: string;
   compare_mode: string;
+  pair_before_id: string | null;
+  pair_after_id: string | null;
+  pair_hero_id: string | null;
+  pair_confidence: number | null;
+  pair_reason: string;
+  vision_status: string;
+  vision_model: string;
+  vision_cost_usd: number | null;
+  vision_error: string;
   created_at: string;
   updated_at: string;
 };
@@ -64,6 +73,8 @@ export type PhotoRow = {
   hidden: number;
   review_flag: string;
   vision_label: string;
+  vision_boxes: string;
+  asset_kind: string;
   created_at: string;
 };
 
@@ -189,6 +200,11 @@ export type AdminJob = {
   summaryStatus: string;
   photos: AdminPhoto[];
   reviews: AdminReview[];
+  pairConfidence: number | null;
+  pairReason: string;
+  visionStatus: string;
+  beforeAfterUrl: string | null;
+  socialUrl: string | null;
 };
 
 export class ValidationError extends Error {}
@@ -363,8 +379,12 @@ function coverOf(photos: PhotoRow[]): PhotoRow | null {
   return photos.find((photo) => photo.is_cover) || photos[0] || null;
 }
 
+function isSourcePhoto(photo: PhotoRow): boolean {
+  return !photo.asset_kind;
+}
+
 function publicPhotos(photos: PhotoRow[]): PhotoRow[] {
-  return photos.filter((photo) => photo.hidden !== 1 && photo.role_confirmed === 1);
+  return photos.filter((photo) => isSourcePhoto(photo) && photo.hidden !== 1 && photo.role_confirmed === 1);
 }
 
 export function toPublicCard(row: JobRow, photos: PhotoRow[], reviews: ReviewRow[], base: string): PublicCard {
@@ -690,9 +710,18 @@ function toAdmin(row: JobRow, base: string): AdminJob {
     curated: row.curated === 1,
     source: row.source,
     href: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
-    photos: photos.map((photo) => toAdminPhoto(photo, base)),
+    photos: photos.filter(isSourcePhoto).map((photo) => toAdminPhoto(photo, base)),
     reviews: reviews.map((review) => ({ id: review.id, ...toReview(review) })),
+    pairConfidence: row.pair_confidence,
+    pairReason: row.pair_reason || "",
+    visionStatus: row.vision_status || "",
+    beforeAfterUrl: mediaUrlOrNull(base, photos.find((photo) => photo.asset_kind === "before_after")),
+    socialUrl: mediaUrlOrNull(base, photos.find((photo) => photo.asset_kind === "social")),
   };
+}
+
+function mediaUrlOrNull(base: string, photo: PhotoRow | undefined): string | null {
+  return photo ? mediaUrl(base, photo.id) : null;
 }
 
 export function listAdminJobs(status: JobStatus | "all", base: string): AdminJob[] {
@@ -910,6 +939,8 @@ export function addPhoto(input: {
   suggestionReason?: string;
   roleConfirmed?: boolean;
   makeCover?: boolean;
+  hidden?: boolean;
+  assetKind?: string;
   reviewFlag?: string;
   visionLabel?: string;
 }): string {
@@ -922,8 +953,8 @@ export function addPhoto(input: {
   db.prepare(
     `INSERT INTO photos (
       id, job_id, storage_key, is_cover, role, sort_order, hcp_attachment_id, width, height, alt,
-      content_hash, captured_at, suggested_role, suggestion_reason, role_confirmed, hidden, review_flag, vision_label, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      content_hash, captured_at, suggested_role, suggestion_reason, role_confirmed, hidden, review_flag, vision_label, asset_kind, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.jobId,
@@ -940,8 +971,10 @@ export function addPhoto(input: {
     input.suggestedRole || "",
     input.suggestionReason || "",
     input.roleConfirmed ? 1 : 0,
+    input.hidden ? 1 : 0,
     input.reviewFlag || "",
     input.visionLabel || "",
+    input.assetKind || "",
     now,
   );
   return id;
@@ -1010,7 +1043,9 @@ export function updateAdminJob(id: string, input: AdminUpdate, base: string): Ad
   const pinMode = input.pinMode === "town_center" || input.pinMode === "offset" ? input.pinMode : existing.pin_mode;
   const status = input.status && ["draft", "published", "hidden"].includes(input.status) ? input.status : existing.status;
   if (status === "published") {
-    const pending = db.prepare(`SELECT COUNT(*) AS c FROM photos WHERE job_id = ? AND hidden = 0 AND role_confirmed = 0`).get(id) as {
+    const pending = db.prepare(
+      `SELECT COUNT(*) AS c FROM photos WHERE job_id = ? AND hidden = 0 AND role_confirmed = 0 AND COALESCE(asset_kind, '') = ''`,
+    ).get(id) as {
       c: number;
     };
     if (pending.c > 0) throw new ValidationError("Confirm or hide each photo before publishing.");
@@ -1107,6 +1142,8 @@ export type FeaturedProject = {
   storyUrl: string;
   map: { lat: number; lng: number } | null;
   isExample: boolean;
+  beforeAfterImage: FeaturedPhoto | null;
+  socialImage: FeaturedPhoto | null;
 };
 
 export function isExampleJob(row: Pick<JobRow, "source" | "hcp_job_id">): boolean {
@@ -1183,6 +1220,9 @@ function toFeaturedProject(row: JobRow, photos: PhotoRow[], base: string, filter
     storyUrl: `${base.replace(/\/$/, "")}/jobs/${row.town_slug}/${row.slug}`,
     map: pin,
     isExample: isExampleJob(row),
+    beforeAfterImage:
+      row.status === "published" ? featuredPhoto(base, photos.find((photo) => photo.asset_kind === "before_after"), "Before and after") : null,
+    socialImage: row.status === "published" ? featuredPhoto(base, photos.find((photo) => photo.asset_kind === "social"), "Before and after") : null,
   };
 }
 

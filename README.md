@@ -62,7 +62,8 @@ See `.env.example`.
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Business Profile OAuth. Requires Google’s API access approval. |
 | `GOOGLE_PLACES_API_KEY`, `GOOGLE_PLACE_ID` | Places API (New) fallback, up to five reviews. The place id is not derived from the shop address. |
 | `BUSINESS_STREET`, `BUSINESS_LOCALITY`, `BUSINESS_REGION`, `BUSINESS_POSTAL_CODE` | Shop address in the footer and JSON-LD. Defaults to 2300 Nooseneck Hill Rd, Coventry, RI 02816. |
-| `XAI_API_KEY` | Optional Grok summaries. Without it, summaries use a template. |
+| `XAI_API_KEY` | Grok summaries and before/after vision. Without it, summaries use a template and photo pairing uses capture time. |
+| `XAI_VISION_MODEL` | Vision model for photo pairing. Default `grok-4.7`. |
 | `DATA_DIR` | SQLite database and local photos. Default `./data`. |
 | `SEED_DEMO_DATA` | `true` loads the Rhode Island sample on an empty database. `false` skips it. Development loads it when this is unset. |
 | `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Optional S3-compatible storage. Leave the bucket empty to keep files on disk. |
@@ -161,6 +162,20 @@ Matching compares the reviewer’s initials with initials kept from Housecall Pr
 
 **Generate summary** on a job writes 2–4 sentences from the town, service, and notes. If `XAI_API_KEY` is set it uses the xAI Grok API (`XAI_MODEL`, default `grok-3`). Otherwise it uses a template. The result is a draft. **Approve summary** is what makes it the public description. Featured jobs (`#ds-featured-projects`) pair that story with its review and stars.
 
+## Before and after vision
+
+When `XAI_API_KEY` is set, every new job's photos are sent to Grok after the sync stores them. The default model is `grok-4.7` (`XAI_VISION_MODEL`). Photos are downscaled to about 1024px and sent together, one request per job, as JPEG data URLs with `detail: "low"` on `POST https://api.x.ai/v1/chat/completions`. The model labels each photo before, after, during, or other, flags house numbers, license plates, and faces, and picks one same-angle pair plus a hero.
+
+The app then writes two composites onto the photo disk and serves them at `/api/media`: a 1600×800 side-by-side JPEG and a 1080×1080 stacked square. House numbers and plates are blurred in those composites when the model returns a box; otherwise that photo is left out of the pair. Faces are left out. The original before and after still drive the interactive slider once staff confirm them.
+
+Nothing is published by the model. The queue shows the pair, the confidence, and the composites. **Approve pair** confirms that pair and publishes the story. **Approve all high-confidence** does the same for drafts at 80% or above, and only when someone clicks it. Swapping Before or After rebuilds the composites.
+
+Without `XAI_API_KEY`, the capture-time suggestion is used and the composites are still generated.
+
+Drafts that were synced before this step can be paired later. **Pair next drafts** on the queue, `npm run vision`, or `POST /api/cron/vision` with `Authorization: Bearer $CRON_SECRET` each take a rate-limited batch and resume on the next call. A 7-photo job is about $0.007 at grok-4.7 rates (256 low-detail image tokens at $2 / 1M, plus a short reply at $6 / 1M). The run logs the estimate.
+
+Published featured items include `beforeAfterImage` and `socialImage` when those composites exist.
+
 ## SEO on the new site
 
 Town and job pages are server-rendered with their own titles, descriptions, canonical URLs, Open Graph tags, breadcrumbs, and JSON-LD (`HomeAndConstructionBusiness`, `Service`, and review markup only when a real Google review is confirmed). The business JSON-LD postal address is the Coventry shop at 2300 Nooseneck Hill Rd, Coventry, RI 02816. `/sitemap.xml` lists those URLs and their photos.
@@ -200,7 +215,7 @@ The hub can also read JSON directly:
 
 Both accept an optional `examples=1`. Without it, sample stories are omitted. Every item includes `isExample`. Query parameters are optional. Responses allow `https://www.downspoutservices.com`, `https://downspoutservices.com`, and `https://downspout-website-preview.onrender.com`, and they send `cache-control: public, max-age=60`.
 
-`GET /api/public/services` returns each stable slug, its label, and the count of published staff-confirmed stories. `GET /api/public/featured` returns `id`, `slug`, `title`, `serviceSlug`, `serviceLabel`, `town`, `state`, `completedDate` (month and year), `summary`, `heroPhoto`, `beforePhoto`, `afterPhoto` (absolute `url`, `width`, `height`, `alt`), `reviewQuote` (`{text, rating, authorInitials}` or `null`, and only for a review staff confirmed), `storyUrl`, `map` (the offset pin, or `null`), and `isExample`. Streets, customer names, emails, phones, and exact coordinates are not included.
+`GET /api/public/services` returns each stable slug, its label, and the count of published staff-confirmed stories. `GET /api/public/featured` returns `id`, `slug`, `title`, `serviceSlug`, `serviceLabel`, `town`, `state`, `completedDate` (month and year), `summary`, `heroPhoto`, `beforePhoto`, `afterPhoto` (absolute `url`, `width`, `height`, `alt`), `beforeAfterImage`, `socialImage` (the staff-approved composites, or `null`), `reviewQuote` (`{text, rating, authorInitials}` or `null`, and only for a review staff confirmed), `storyUrl`, `map` (the offset pin, or `null`), and `isExample`. Streets, customer names, emails, phones, and exact coordinates are not included.
 
 Service page, for example `/services/roof-washing`:
 

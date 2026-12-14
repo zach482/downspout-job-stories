@@ -21,11 +21,11 @@ import {
   unpublishByHcpId,
   upsertMappedJob,
 } from "./jobs";
+import { classifyAndPair } from "./pairing";
 import { flagForFileType, suggestPhotoRole } from "./photo-role";
 import { getSettings } from "./settings";
 import { putStoredObject } from "./storage";
 import { scrubText } from "./text";
-import { reviewPhotoWithGrok } from "./vision";
 
 export type SyncRun = {
   id: string;
@@ -119,19 +119,7 @@ export async function saveJobPhotos(
             index,
             count: attachments.length,
           });
-      let reviewFlag = example ? "" : flagForFileType(attachment.file_type, file.contentType);
-      let visionLabel = "";
-      if (!example && process.env.XAI_API_KEY) {
-        const vision = await reviewPhotoWithGrok(stripped.buffer).catch(() => null);
-        if (vision) {
-          visionLabel = vision.label;
-          if (suggestion.role === "general" && (vision.label === "before" || vision.label === "after")) {
-            suggestion.role = vision.label;
-            suggestion.reason = "Grok vision suggestion. A person still has to confirm it.";
-          }
-          if (vision.flags.length) reviewFlag = [reviewFlag, ...vision.flags].filter(Boolean).join(",");
-        }
-      }
+      const reviewFlag = example ? "" : flagForFileType(attachment.file_type, file.contentType);
       const row = getJobRowByHcpId(job.id);
       const title = row?.title || "Completed project";
       const role = example ? seededRole : "general";
@@ -152,12 +140,16 @@ export async function saveJobPhotos(
         roleConfirmed: example,
         makeCover: example && index === 0,
         reviewFlag,
-        visionLabel,
       });
       saved += 1;
     } catch (error) {
       console.error(`Skipped attachment ${key}: ${error instanceof Error ? error.message : "download failed"}`);
     }
+  }
+  if (saved > 0 && options?.source !== "seed") {
+    await classifyAndPair(jobId).catch((error) => {
+      console.error(`Vision pairing failed for ${jobId}: ${error instanceof Error ? error.message : "pairing failed"}`);
+    });
   }
   return saved;
 }

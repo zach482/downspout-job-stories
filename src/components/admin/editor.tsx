@@ -50,6 +50,10 @@ type Job = {
   summaryStatus?: string;
   photos: Photo[];
   reviews: Array<Review & { id: string }>;
+  pairConfidence?: number | null;
+  pairReason?: string;
+  beforeAfterUrl?: string | null;
+  socialUrl?: string | null;
 };
 
 export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number }) {
@@ -183,6 +187,11 @@ export function JobEditor({ job, offsetFeet }: { job: Job; offsetFeet: number })
           ))}
         </div>
         <PhotoPairing
+          jobId={job.id}
+          confidence={job.pairConfidence}
+          reason={job.pairReason}
+          beforeAfterUrl={job.beforeAfterUrl}
+          socialUrl={job.socialUrl}
           photos={photos.map((photo) => ({
             id: photo.id,
             url: photo.url,
