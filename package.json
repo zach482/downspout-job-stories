@@ -1,0 +1,38 @@
+{
+  "name": "downspout-job-stories",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted job stories, map widgets, and Housecall Pro sync for Downspout Services.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sync": "tsx src/scripts/sync.ts",
+    "companycam": "tsx src/scripts/companycam.ts",
+    "seed": "tsx src/scripts/seed.ts",
+    "postinstall": "node scripts/copy-vendor.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.716.0",
+    "@fontsource-variable/outfit": "^5.3.1",
+    "better-sqlite3": "^11.8.1",
+    "leaflet": "^1.9.4",
+    "next": "^15.5.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sharp": "^0.33.5",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/leaflet": "^1.9.16",
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.7",
+    "@types/react-dom": "^19.0.3",
+    "piexifjs": "^1.0.6",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  }
+}
