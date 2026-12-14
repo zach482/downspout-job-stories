@@ -1,4 +1,9 @@
 import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { once } from "events";
+import { MAX_DOWNLOAD_BYTES } from "./disk";
 
 export type HcpAttachment = {
   id?: string;
@@ -43,6 +48,8 @@ export type HcpClient = {
   getJob: (id: string) => Promise<HcpJob>;
   getLineItems?: (id: string) => Promise<string[]>;
   download: (url: string) => Promise<{ body: Buffer; contentType: string } | null>;
+  /** Stream the original to a temp file. The caller deletes it. */
+  downloadFile?: (url: string) => Promise<{ file: string; contentType: string; cleanup: () => void } | null>;
 };
 
 export function lineItemNames(data: unknown): string[] {
@@ -108,15 +115,75 @@ async function hcpGet(path: string, params: URLSearchParams): Promise<unknown> {
   return response.json();
 }
 
-export async function downloadAttachment(url: string): Promise<{ body: Buffer; contentType: string } | null> {
-  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20000) });
+async function streamResponse(response: Response, dest: string): Promise<"ok" | "too-big" | "empty"> {
+  const advertised = Number(response.headers.get("content-length") || 0);
+  if (advertised > MAX_DOWNLOAD_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    return "too-big";
+  }
+  if (!response.body) return "empty";
+  const out = fs.createWriteStream(dest);
+  const reader = response.body.getReader();
+  let received = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_DOWNLOAD_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return "too-big";
+      }
+      if (!out.write(Buffer.from(value))) await once(out, "drain");
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.on("error", reject);
+      out.end(() => resolve());
+    });
+    return received === 0 ? "empty" : "ok";
+  } catch (error) {
+    out.destroy();
+    throw error;
+  }
+}
+
+/** Stream the original to a temp file. Never buffers a 10–20 MB photo in memory. */
+export async function downloadAttachmentFile(
+  url: string,
+): Promise<{ file: string; contentType: string; cleanup: () => void } | null> {
+  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(60_000) });
   if (!response.ok) return null;
   const contentType = response.headers.get("content-type") || "";
-  const advertised = Number(response.headers.get("content-length") || 0);
-  if (advertised > 15 * 1024 * 1024) return null;
-  const body = Buffer.from(await response.arrayBuffer());
-  if (body.length > 15 * 1024 * 1024 || body.length === 0) return null;
-  return { body, contentType };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-hcp-"));
+  const file = path.join(dir, "download");
+  const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    const streamed = await streamResponse(response, file);
+    if (streamed === "too-big") {
+      console.log("Skipped photo over 40 MB");
+      cleanup();
+      return null;
+    }
+    if (streamed !== "ok") {
+      cleanup();
+      return null;
+    }
+    return { file, contentType, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+export async function downloadAttachment(url: string): Promise<{ body: Buffer; contentType: string } | null> {
+  const downloaded = await downloadAttachmentFile(url);
+  if (!downloaded) return null;
+  try {
+    const body = fs.readFileSync(downloaded.file);
+    return { body, contentType: downloaded.contentType };
+  } finally {
+    downloaded.cleanup();
+  }
 }
 
 export function liveHcpClient(): HcpClient {
@@ -145,6 +212,7 @@ export function liveHcpClient(): HcpClient {
       return lineItemNames(data);
     },
     download: downloadAttachment,
+    downloadFile: downloadAttachmentFile,
   };
 }
 

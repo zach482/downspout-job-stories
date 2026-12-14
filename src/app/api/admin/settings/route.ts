@@ -1,4 +1,5 @@
 import { isAdminRequest } from "@/lib/auth";
+import { diskUsage } from "@/lib/disk";
 import { canonicalBase, json, unauthorized } from "@/lib/http";
 import { deleteDemoJobs, listTowns, publishedServices, statusCounts } from "@/lib/jobs";
 import { ensureReady } from "@/lib/ready";
@@ -22,6 +23,7 @@ function payload() {
     towns: listTowns(),
     services: publishedServices(),
     counts: statusCounts(),
+    disk: diskUsage(),
   };
 }
 

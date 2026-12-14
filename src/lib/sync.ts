@@ -1,6 +1,9 @@
 import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { getDb } from "./db";
-import { readCaptureTime, stripImageMetadata } from "./exif";
+import { readCaptureTime } from "./exif";
 import {
   attachmentKey,
   customerSecrets,
@@ -22,6 +25,14 @@ import {
   upsertMappedJob,
 } from "./jobs";
 import { classifyAndPair } from "./pairing";
+import {
+  MAX_DOWNLOAD_BYTES,
+  MAX_PHOTOS_PER_JOB,
+  MAX_PHOTOS_PER_SYNC,
+  compressImageFile,
+  diskUsage,
+  photoDownloadsAllowed,
+} from "./disk";
 import { flagForFileType, suggestPhotoRole } from "./photo-role";
 import { getSettings } from "./settings";
 import { putStoredObject } from "./storage";
@@ -87,39 +98,62 @@ export function kickoffBackfill(trigger: "admin" | "cli" | "cron"): { ok: boolea
   return { ok: true, alreadyRunning: false };
 }
 
+export type PhotoBudget = { limit: number; saved: number; paused: boolean };
+
 export async function saveJobPhotos(
   job: HcpJob,
   jobId: string,
   download: HcpClient["download"],
-  options?: { source?: string },
+  options?: { source?: string; downloadFile?: HcpClient["downloadFile"]; budget?: PhotoBudget },
 ): Promise<number> {
   const attachments = (job.attachments || []).filter((attachment) => attachment?.url);
+  const existing = getDb()
+    .prepare(`SELECT COUNT(*) AS c FROM photos WHERE job_id = ? AND COALESCE(asset_kind, '') = ''`)
+    .get(jobId) as { c: number };
+  let room = MAX_PHOTOS_PER_JOB - existing.c;
+  if (room <= 0) {
+    console.log(`Photo cap reached for job ${jobId}: ${MAX_PHOTOS_PER_JOB}`);
+    return 0;
+  }
   let saved = 0;
   for (let index = 0; index < attachments.length; index += 1) {
+    if (room <= 0) {
+      console.log(`Photo cap reached for job ${jobId}: ${MAX_PHOTOS_PER_JOB}`);
+      break;
+    }
+    if (options?.budget && options.budget.saved >= options.budget.limit) {
+      console.log(`Photo cap reached for this sync: ${options.budget.limit}`);
+      break;
+    }
+    const free = diskUsage().freeBytes;
+    if (!photoDownloadsAllowed(free)) {
+      if (!options?.budget?.paused) {
+        console.log(`Photo downloads paused: ${Math.round(free / 1024 / 1024)} MB free, under 1 GB`);
+        if (options?.budget) options.budget.paused = true;
+      }
+      break;
+    }
     const attachment = attachments[index];
     const key = attachmentKey(job.id, attachment, index);
     if (findPhotoByAttachment(jobId, key)) continue;
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ds-photo-"));
     try {
-      const file = await download(attachment.url || "");
-      if (!file) continue;
-      if (!isImagePayload(undefined, attachment.file_type, file.contentType, file.body)) continue;
-      const contentHash = crypto.createHash("sha256").update(file.body).digest("hex");
-      if (findPhotoByHash(jobId, contentHash)) continue;
-      const capturedAt = await readCaptureTime(file.body);
-      const stripped = await stripImageMetadata(file.body);
+      const stored = await prepareStoredJpeg(attachment.url || "", attachment.file_type, download, options?.downloadFile, scratch);
+      if (!stored) continue;
+      if (findPhotoByHash(jobId, stored.hash)) continue;
       const storageKey = `photos/${crypto.randomUUID()}.jpg`;
-      await putStoredObject(storageKey, stripped.buffer, "image/jpeg");
+      await putStoredObject(storageKey, stored.buffer, "image/jpeg");
       const example = options?.source === "seed";
       const seededRole = example ? roleFromFilename(attachment.file_name) : "general";
       const suggestion = example
         ? { role: seededRole, reason: "Example photo" }
         : suggestPhotoRole({
-            capturedAt,
+            capturedAt: stored.capturedAt,
             completedAt: job.work_timestamps?.completed_at || job.schedule?.scheduled_end || null,
             index,
             count: attachments.length,
           });
-      const reviewFlag = example ? "" : flagForFileType(attachment.file_type, file.contentType);
+      const reviewFlag = example ? "" : flagForFileType(attachment.file_type, "image/jpeg");
       const row = getJobRowByHcpId(job.id);
       const title = row?.title || "Completed project";
       const role = example ? seededRole : "general";
@@ -130,11 +164,11 @@ export async function saveJobPhotos(
         storageKey,
         role,
         attachmentId: key,
-        width: stripped.width,
-        height: stripped.height,
+        width: stored.width,
+        height: stored.height,
         alt,
-        contentHash,
-        capturedAt,
+        contentHash: stored.hash,
+        capturedAt: stored.capturedAt,
         suggestedRole: suggestion.role,
         suggestionReason: suggestion.reason,
         roleConfirmed: example,
@@ -142,8 +176,12 @@ export async function saveJobPhotos(
         reviewFlag,
       });
       saved += 1;
+      room -= 1;
+      if (options?.budget) options.budget.saved += 1;
     } catch (error) {
       console.error(`Skipped attachment ${key}: ${error instanceof Error ? error.message : "download failed"}`);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
     }
   }
   if (saved > 0 && options?.source !== "seed") {
@@ -152,6 +190,60 @@ export async function saveJobPhotos(
     });
   }
   return saved;
+}
+
+async function prepareStoredJpeg(
+  url: string,
+  fileType: string | undefined,
+  download: HcpClient["download"],
+  downloadFile: HcpClient["downloadFile"] | undefined,
+  scratch: string,
+): Promise<{ buffer: Buffer; width: number; height: number; hash: string; capturedAt: string | null } | null> {
+  const output = path.join(scratch, "stored.jpg");
+  if (downloadFile) {
+    const streamed = await downloadFile(url);
+    if (!streamed) return null;
+    try {
+      const header = Buffer.alloc(16);
+      const fd = fs.openSync(streamed.file, "r");
+      const read = fs.readSync(fd, header, 0, 16, 0);
+      fs.closeSync(fd);
+      if (!isImagePayload(undefined, fileType, streamed.contentType, header.subarray(0, read))) return null;
+      const capturedAt = await readCaptureTime(streamed.file);
+      const saved = await compressImageFile(streamed.file, output);
+      fs.unlinkSync(streamed.file);
+      const buffer = fs.readFileSync(output);
+      return {
+        buffer,
+        width: saved.width,
+        height: saved.height,
+        hash: crypto.createHash("sha256").update(buffer).digest("hex"),
+        capturedAt,
+      };
+    } finally {
+      streamed.cleanup();
+    }
+  }
+  const file = await download(url);
+  if (!file) return null;
+  if (file.body.length > MAX_DOWNLOAD_BYTES) {
+    console.log("Skipped photo over 40 MB");
+    return null;
+  }
+  if (!isImagePayload(undefined, fileType, file.contentType, file.body)) return null;
+  const source = path.join(scratch, "original");
+  fs.writeFileSync(source, file.body);
+  const capturedAt = await readCaptureTime(source);
+  const saved = await compressImageFile(source, output);
+  fs.unlinkSync(source);
+  const buffer = fs.readFileSync(output);
+  return {
+    buffer,
+    width: saved.width,
+    height: saved.height,
+    hash: crypto.createHash("sha256").update(buffer).digest("hex"),
+    capturedAt,
+  };
 }
 
 function attachmentLooksLikeImage(fileName: string | undefined, fileType: string | undefined): boolean {
@@ -165,9 +257,11 @@ export async function ingestHcpJob(
   options?: {
     source?: string;
     download?: HcpClient["download"];
+    downloadFile?: HcpClient["downloadFile"];
     photos?: boolean;
     forceDraft?: boolean;
     lineItems?: () => Promise<string[]>;
+    budget?: PhotoBudget;
   },
 ): Promise<{ id: string; created: boolean; status: string; photosSaved: number; skipped?: boolean }> {
   const mapped = mapHcpJob(job);
@@ -178,7 +272,13 @@ export async function ingestHcpJob(
   }
   const download = options?.download;
   const photosSaved =
-    options?.photos === false || !download ? 0 : await saveJobPhotos(job, saved.id, download, { source: options?.source });
+    options?.photos === false || !download
+      ? 0
+      : await saveJobPhotos(job, saved.id, download, {
+          source: options?.source,
+          downloadFile: options?.downloadFile,
+          budget: options?.budget,
+        });
   if (saved.id && options?.lineItems) {
     try {
       const names = (await options.lineItems()).map((name) => scrubText(name, customerSecrets(job))).filter(Boolean);
@@ -206,6 +306,7 @@ export async function runBackfill(
   let jobsSeen = 0;
   let jobsUpserted = 0;
   let photosSaved = 0;
+  const budget: PhotoBudget = { limit: MAX_PHOTOS_PER_SYNC, saved: 0, paused: false };
   const sampleLimit = options?.sampleLimit && options.sampleLimit > 0 ? Math.min(60, options.sampleLimit) : 0;
   let sampled = 0;
   try {
@@ -223,9 +324,11 @@ export async function runBackfill(
         jobsSeen += 1;
         const result = await ingestHcpJob(job, {
           download: client.download,
+          downloadFile: client.downloadFile,
           source: "hcp",
           forceDraft: options?.forceDraft || Boolean(sampleLimit),
           lineItems: client.getLineItems ? () => client.getLineItems!(job.id) : undefined,
+          budget,
         });
         if (!result.skipped) {
           jobsUpserted += 1;
@@ -314,7 +417,7 @@ export async function handleWebhook(
   const client = deps?.client || liveHcpClient();
   try {
     const job = await client.getJob(jobId);
-    const result = await ingestHcpJob(job, { download: client.download, source: "hcp" });
+    const result = await ingestHcpJob(job, { download: client.download, downloadFile: client.downloadFile, source: "hcp" });
     return { status: 200, body: { ok: true, id: result.id, jobStatus: result.status, photosSaved: result.photosSaved } };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not refresh the job";
