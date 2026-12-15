@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { ContactActions } from "@/components/contact-actions";
 import { Gallery } from "@/components/gallery";
 import { JobCard } from "@/components/job-card";
@@ -22,11 +22,16 @@ export async function generateMetadata({
   await ensureReady();
   const { town, job: jobSlug } = await params;
   const story = getPublishedJob(town, jobSlug, canonicalBase());
-  if (!story) return { title: "Job" };
+  if (!story) {
+    const target = lookupSlugRedirect(town, jobSlug);
+    if (target) permanentRedirect(`/jobs/${town}/${target}`);
+    return { title: "Job" };
+  }
+  const canonical = `/jobs/${story.townSlug}/${story.slug}`;
   return {
     title: story.title,
     description: story.excerpt,
-    alternates: { canonical: `/jobs/${story.townSlug}/${story.slug}` },
+    alternates: { canonical },
     openGraph: { title: story.title, description: story.excerpt, url: story.href },
   };
 }
@@ -38,7 +43,7 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
   const story = getPublishedJob(town, jobSlug, base);
   if (!story) {
     const target = lookupSlugRedirect(town, jobSlug);
-    if (target) redirect(`/jobs/${town}/${target}`);
+    if (target) permanentRedirect(`/jobs/${town}/${target}`);
     notFound();
   }
   const pin = getPublishedPin(town, jobSlug);

@@ -23,21 +23,28 @@ export type HubSlug = (typeof HUB_SLUGS)[number];
 const NON_SERVICE =
   /\b(boom\s*lift|scissor\s*lift|lift\s*rental|pipeline\s*automation|trip\s*charge|travel(?:\s*charge)?|fuel|disposal|permit|discount|service\s*plan|deposit|exterior\s*service)\b/gi;
 
+/** Slugs that still carry an equipment or internal Housecall Pro name. */
+const EQUIPMENT_SLUG =
+  /(?:^|-)(?:boom-lift|scissor-lift|lift-rental|pipeline-automation|trip-charge|travel-charge|travel|fuel|disposal|permit|discount|service-plan|deposit|exterior-service)(?:-|$)/i;
+
 type Rule = { slug: HubSlug; pattern: RegExp };
 
-/** Longer, more specific phrases first. */
+/**
+ * One service per text. Specific work wins, and bare location words do not:
+ * "lights along the roof and windows" is Christmas lights, not a roof or window wash.
+ */
 const RULES: Rule[] = [
   { slug: "gutter-guards", pattern: /\b(gutter\s*guards?|leaf\s*guards?|leaf\s*filter|gutter\s*guard\s*install)\b/i },
-  { slug: "gutter-cleaning", pattern: /\b(gutter\s*clean(?:ing)?|gutter\s*flush|clean(?:ed|ing)?(?:\s+\w+){0,3}\s+gutters?|flush(?:ed|ing)?(?:\s+\w+){0,3}\s+gutters?)\b/i },
+  { slug: "gutter-cleaning", pattern: /\b(gutter\s*clean(?:ing)?|gutter\s*flush|clean(?:ed|ing)?(?:\s+\w+){0,4}\s+gutters?|flush(?:ed|ing)?(?:\s+\w+){0,4}\s+gutters?)\b/i },
   { slug: "gutter-installation", pattern: /\b(gutter\s*install(?:ation)?|seamless\s*gutters?)\b/i },
-  { slug: "christmas-light-takedown", pattern: /\b(light\s*takedown|takedown|remove\s+lights|light\s*removal|christmas\s*light\s*takedown)\b/i },
+  { slug: "christmas-light-takedown", pattern: /\b(light\s*takedown|christmas\s*light\s*takedown|remove\s+lights|light\s*removal|takedown)\b/i },
   { slug: "christmas-light-installation", pattern: /\b(c9|holiday\s*light|christmas\s*light|xmas\s*light|holiday\s*lighting|\blights\b)\b/i },
-  { slug: "window-cleaning", pattern: /\bwindows?\b/i },
+  { slug: "window-cleaning", pattern: /\b(window\s*clean(?:ing)?|window\s*wash(?:ing)?|clean(?:ed|ing)?(?:\s+\w+){0,3}\s+windows?|wash(?:ed|ing)?(?:\s+\w+){0,3}\s+windows?)\b/i },
   { slug: "paver-sealing", pattern: /\b(paver\s*seal|seal(?:ing)?\s+pavers?|sand\s+and\s+seal)\b/i },
-  { slug: "paver-cleaning", pattern: /\bpavers?\b/i },
-  { slug: "patio-cleaning", pattern: /\bpatios?\b/i },
-  { slug: "roof-wash", pattern: /\broofs?\b/i },
-  { slug: "siding-wash", pattern: /\bsiding\b/i },
+  { slug: "paver-cleaning", pattern: /\b(paver\s*clean(?:ing)?|clean(?:ed|ing)?(?:\s+\w+){0,3}\s+pavers?|\bpavers?\b)/i },
+  { slug: "patio-cleaning", pattern: /\b(patio\s*clean(?:ing)?|clean(?:ed|ing)?(?:\s+\w+){0,3}\s+patios?|\bpatios?\b)/i },
+  { slug: "roof-wash", pattern: /\b(roof\s*wash(?:ing)?|roof\s*clean(?:ing)?|wash(?:ed|ing)?(?:\s+\w+){0,4}\s+roofs?)\b/i },
+  { slug: "siding-wash", pattern: /\b(siding\s*wash(?:ing)?|wash(?:ed|ing)?(?:\s+\w+){0,3}\s+siding|\bsiding\b)/i },
   { slug: "house-wash", pattern: /\b(house\s*wash|soft\s*wash)\b/i },
   { slug: "pressure-washing", pattern: /\b(pressure\s*wash|power\s*wash|\bwashing\b)\b/i },
   { slug: "commercial", pattern: /\bcommercial\b/i },
@@ -46,45 +53,104 @@ const RULES: Rule[] = [
 const TRADE = new Set<HubSlug>(HUB_SLUGS.filter((slug) => slug !== "commercial"));
 
 export type ServiceResolution = {
+  /** Primary service first. That slug is the one the title leads with. */
   slugs: HubSlug[];
   ambiguous: boolean;
+};
+
+export type ServiceSources = {
+  jobType?: string;
+  tags?: string[];
+  lineItems?: string[];
+  summary?: string;
 };
 
 export function isHubSlug(value: string): value is HubSlug {
   return (HUB_SLUGS as readonly string[]).includes(value);
 }
 
+export function slugHasEquipmentName(slug: string): boolean {
+  return EQUIPMENT_SLUG.test(slug);
+}
+
 function scrubNonServices(value: string): string {
   return value.replace(NON_SERVICE, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Map job type, tags, line items, and summary text onto hub slugs. Equipment names are ignored. */
-export function resolveServiceRules(parts: string[]): ServiceResolution {
-  const slugs: HubSlug[] = [];
-  let sawGenericWash = false;
-  for (const part of parts) {
-    const text = scrubNonServices(part || "");
-    if (!text) continue;
-    let matchedTrade = false;
-    for (const rule of RULES) {
-      if (!rule.pattern.test(text)) continue;
-      rule.pattern.lastIndex = 0;
-      if (rule.slug === "pressure-washing" && /^\s*washing\s*$/i.test(text)) {
-        sawGenericWash = true;
-        continue;
-      }
-      if (!slugs.includes(rule.slug)) slugs.push(rule.slug);
-      if (TRADE.has(rule.slug)) matchedTrade = true;
+type Hit = { slug: HubSlug | null; genericWash: boolean; commercial: boolean };
+
+/** The single best service in one piece of text. Equipment phrases are removed first. */
+function bestService(value: string): Hit {
+  const text = scrubNonServices(value || "");
+  if (!text) return { slug: null, genericWash: false, commercial: false };
+  let commercial = false;
+  let genericWash = false;
+  for (const rule of RULES) {
+    if (!rule.pattern.test(text)) continue;
+    if (rule.slug === "commercial") {
+      commercial = true;
+      continue;
     }
-    if (!matchedTrade && /\bwashing\b/i.test(text)) sawGenericWash = true;
+    if (rule.slug === "pressure-washing" && /^\s*washing\s*$/i.test(text)) {
+      genericWash = true;
+      continue;
+    }
+    return { slug: rule.slug, genericWash, commercial };
+  }
+  return { slug: null, genericWash: genericWash || /\bwashing\b/i.test(text), commercial };
+}
+
+function pushTrade(into: HubSlug[], slug: HubSlug | null) {
+  if (slug && TRADE.has(slug) && !into.includes(slug)) into.push(slug);
+}
+
+/**
+ * Primary service comes from the job type, then tags, then a billed line item, then the summary.
+ * Extra services are added only when their own line item is a real service. Summary words and
+ * equipment names never become a second service.
+ */
+export function resolveServiceRules(input: ServiceSources | string[]): ServiceResolution {
+  const sources: ServiceSources = Array.isArray(input) ? { summary: input.filter(Boolean).join("\n") } : input;
+  let genericWash = false;
+  let commercial = false;
+  const note = (hit: Hit) => {
+    if (hit.genericWash) genericWash = true;
+    if (hit.commercial) commercial = true;
+  };
+
+  const jobHit = bestService(sources.jobType || "");
+  note(jobHit);
+  const tagSlugs: HubSlug[] = [];
+  for (const tag of sources.tags || []) {
+    const hit = bestService(tag);
+    note(hit);
+    pushTrade(tagSlugs, hit.slug);
+  }
+  const lineSlugs: HubSlug[] = [];
+  for (const line of sources.lineItems || []) {
+    const hit = bestService(line);
+    note(hit);
+    pushTrade(lineSlugs, hit.slug);
+  }
+  const summaryHit = bestService(sources.summary || "");
+  note(summaryHit);
+
+  const primary = (jobHit.slug && TRADE.has(jobHit.slug) ? jobHit.slug : null) || tagSlugs[0] || lineSlugs[0] || (summaryHit.slug && TRADE.has(summaryHit.slug) ? summaryHit.slug : null);
+  const slugs: HubSlug[] = [];
+  if (primary) slugs.push(primary);
+  for (const slug of lineSlugs) {
+    if (!slugs.includes(slug)) slugs.push(slug);
   }
   const trades = slugs.filter((slug) => TRADE.has(slug));
-  if (sawGenericWash && !trades.some((slug) => ["roof-wash", "house-wash", "siding-wash", "pressure-washing"].includes(slug))) {
-    if (!slugs.includes("pressure-washing")) slugs.push("pressure-washing");
+  if (trades.length === 2 && trades.includes("gutter-cleaning") && trades.includes("gutter-guards")) {
+    const extra = slugs.filter((slug) => slug !== "gutter-cleaning" && slug !== "gutter-guards");
+    slugs.splice(0, slugs.length, "gutter-cleaning", "gutter-guards", ...extra);
   }
-  const ambiguous = trades.length === 0 || (trades.length === 1 && trades[0] === "pressure-washing" && sawGenericWash && parts.some((part) => scrubNonServices(part) && !/\bwashing\b/i.test(part)));
-  const onlyGeneric = trades.length === 0;
-  return { slugs, ambiguous: onlyGeneric || ambiguous };
+  if (!trades.length && genericWash) slugs.unshift("pressure-washing");
+  if (commercial && !slugs.includes("commercial")) slugs.push("commercial");
+  const resolvedTrades = slugs.filter((slug) => TRADE.has(slug));
+  const ambiguous = resolvedTrades.length === 0 || (genericWash && resolvedTrades.length === 1 && resolvedTrades[0] === "pressure-washing" && !lineSlugs.length && !tagSlugs.length && !(jobHit.slug && TRADE.has(jobHit.slug)));
+  return { slugs, ambiguous };
 }
 
 export function serviceLabel(slug: string): string {
