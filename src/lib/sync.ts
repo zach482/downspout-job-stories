@@ -25,6 +25,7 @@ import {
   unpublishByHcpId,
   upsertMappedJob,
 } from "./jobs";
+import { deleteJobPinByHcpId, recordJobPin, syncJobPins } from "./job-pins";
 import { downscaleForVision } from "./composites";
 import { classifyAndPair, rebuildComposites, selectStoryPhotos } from "./pairing";
 import { classifyJobPhotos, estimateVisionCostUsd, visionModel } from "./vision";
@@ -390,6 +391,7 @@ export async function ingestHcpJob(
   if (!mapped) return { id: "", created: false, status: "skipped", photosSaved: 0, skipped: true };
   const saved = upsertMappedJob(mapped, options?.source || "hcp", { forceDraft: options?.forceDraft });
   if (!saved.id || !mapped.completed) {
+    if (job.id && !mapped.completed) deleteJobPinByHcpId(job.id);
     return { id: saved.id, created: saved.created, status: saved.status, photosSaved: 0, skipped: !mapped.completed };
   }
   const download = options?.download;
@@ -401,15 +403,17 @@ export async function ingestHcpJob(
           downloadFile: options?.downloadFile,
           budget: options?.budget,
         });
+  let lineNames: string[] = [];
   if (saved.id && options?.lineItems) {
     try {
-      const names = (await options.lineItems()).map((name) => scrubText(name, customerSecrets(job))).filter(Boolean);
-      if (names.length) storeLineItems(saved.id, names);
+      lineNames = (await options.lineItems()).map((name) => scrubText(name, customerSecrets(job))).filter(Boolean);
+      if (lineNames.length) storeLineItems(saved.id, lineNames);
       await reresolveJob(saved.id).catch(() => undefined);
     } catch (error) {
       console.error(`Skipped line items for ${job.id}: ${error instanceof Error ? error.message : "request failed"}`);
     }
   }
+  if (saved.id && mapped.completed) recordJobPin(job, lineNames);
   return { id: saved.id, created: saved.created, status: saved.status, photosSaved };
 }
 
@@ -458,6 +462,11 @@ export async function runBackfill(
   const budget: PhotoBudget = { limit: MAX_PHOTOS_PER_SYNC, saved: 0, paused: false };
   const sampleLimit = options?.sampleLimit && options.sampleLimit > 0 ? Math.min(60, options.sampleLimit) : 0;
   let sampled = 0;
+  if (!sampleLimit) {
+    await syncJobPins(client).catch((error: unknown) => {
+      console.error(`Job pin sync failed: ${error instanceof Error ? error.message : "request failed"}`);
+    });
+  }
   try {
     const pool: HcpJob[] = [];
     let page = 1;
@@ -564,6 +573,7 @@ export async function handleWebhook(
 
   if (event === "job.canceled" || event === "job.deleted") {
     const changed = unpublishByHcpId(jobId);
+    deleteJobPinByHcpId(jobId);
     return { status: 200, body: { ok: true, unpublished: changed } };
   }
 
@@ -571,6 +581,10 @@ export async function handleWebhook(
   try {
     const job = await client.getJob(jobId);
     const result = await ingestHcpJob(job, { download: client.download, downloadFile: client.downloadFile, source: "hcp" });
+    if (client.getLineItems) {
+      const lines = await client.getLineItems(jobId).catch(() => [] as string[]);
+      recordJobPin(job, lines);
+    }
     return { status: 200, body: { ok: true, id: result.id, jobStatus: result.status, photosSaved: result.photosSaved } };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not refresh the job";

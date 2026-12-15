@@ -114,6 +114,10 @@
     .seo h3 { margin: 0.15rem 0; font-family: inherit; font-weight: 500; letter-spacing: -0.03em; font-size: 1.25rem; }
     .pin { background: transparent; border: 0; }
     .pin span { display: block; width: 18px; height: 18px; border-radius: 50% 50% 50% 0; background: var(--ds-cyan); border: 2px solid var(--ds-teal); transform: rotate(-45deg); box-shadow: 0 4px 10px rgba(9,62,82,.3); }
+    .job-pin { background: transparent; border: 0; }
+    .job-pin span { display: block; width: 12px; height: 12px; border-radius: 50%; background: rgba(9, 62, 82, 0.55); box-shadow: 0 0 0 4px rgba(9, 62, 82, 0.16); }
+    .job-heat { background: transparent; border: 0; }
+    .job-heat strong { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: rgba(9, 62, 82, 0.72); color: #fff; font-size: 12px; font-weight: 600; }
     .cluster { background: transparent; border: 0; }
     .cluster strong { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--ds-teal); color: #fff; font-size: 14px; }
     .count { margin: 0 0 0.5rem; font-weight: 600; color: var(--ds-teal); }
@@ -420,15 +424,33 @@
     }
 
     var pinCache = [];
+    var jobCache = [];
     var didFit = false;
     function clearMarkers() {
       markers.forEach(function (marker) { marker.remove(); });
       markers = [];
     }
-    function homesInView() {
-      if (!map) return pinCache.length;
+    function pointInside(lat, lng) {
+      if (!map || !map.getBounds) return true;
       var bounds = map.getBounds();
-      return pinCache.filter(function (pin) { return bounds.contains([pin.lat, pin.lng]); }).length;
+      if (!bounds) return true;
+      if (config.mapProvider === "google") return bounds.contains({ lat: lat, lng: lng });
+      return bounds.contains([lat, lng]);
+    }
+    function homesInView() {
+      var covered = {};
+      var total = 0;
+      jobCache.forEach(function (pin) {
+        if (!pointInside(pin.lat, pin.lng)) return;
+        covered[String(pin.town || "").toLowerCase()] = true;
+        total += pin.total || 0;
+      });
+      pinCache.forEach(function (pin) {
+        if (covered[String(pin.town || "").toLowerCase()]) return;
+        if (!pointInside(pin.lat, pin.lng)) return;
+        total += pin.jobCount || 1;
+      });
+      return total;
     }
     function setCount() {
       var node = root.querySelector(".count");
@@ -488,18 +510,69 @@
         markers.push(cluster);
       });
       setCount();
+      renderJobPins();
     }
-    function draw(pins, maxZoom) {
-      pinCache = pins;
+    function gridGroups(items, radius) {
+      var buckets = {};
+      items.forEach(function (pin) {
+        var point = map.latLngToContainerPoint([pin.lat, pin.lng]);
+        var key = Math.round(point.x / radius) + ":" + Math.round(point.y / radius);
+        if (!buckets[key]) buckets[key] = [];
+        buckets[key].push(pin);
+      });
+      return Object.keys(buckets).map(function (key) {
+        var group = buckets[key];
+        return {
+          lat: group.reduce(function (sum, item) { return sum + item.lat; }, 0) / group.length,
+          lng: group.reduce(function (sum, item) { return sum + item.lng; }, 0) / group.length,
+          pins: group,
+        };
+      });
+    }
+    function jobPopup(pin) {
+      var node = document.createElement("div");
+      node.textContent = pin.summary || "";
+      return node;
+    }
+    function renderJobPins() {
+      if (!map || !window.L || !jobCache.length) return;
+      var zoom = map.getZoom();
+      var spread = zoom >= 12;
+      var groups = gridGroups(jobCache, spread ? 24 : 80);
+      groups.forEach(function (group) {
+        var total = group.pins.reduce(function (sum, pin) { return sum + (pin.total || 0); }, 0);
+        if (spread && group.pins.length === 1) {
+          var dot = window.L.divIcon({ className: "job-pin", html: "<span></span>", iconSize: [12, 12], iconAnchor: [6, 6] });
+          var marker = window.L.marker([group.lat, group.lng], { icon: dot }).addTo(map);
+          marker.bindPopup(jobPopup(group.pins[0]));
+          markers.push(marker);
+          return;
+        }
+        var heat = window.L.divIcon({
+          className: "job-heat",
+          html: "<strong>" + total + "</strong>",
+          iconSize: [36, 36],
+          iconAnchor: [18, 18],
+        });
+        var bubble = window.L.marker([group.lat, group.lng], { icon: heat }).addTo(map);
+        if (group.pins.length === 1) bubble.bindPopup(jobPopup(group.pins[0]));
+        else bubble.on("click", function () { map.flyTo([group.lat, group.lng], Math.min(zoom + 2, 13), { duration: 0.5 }); });
+        markers.push(bubble);
+      });
+    }
+    function draw(pins, jobPins, maxZoom) {
+      pinCache = pins || [];
+      jobCache = jobPins || [];
       if (!map) return;
       map.setMaxZoom(maxZoom);
       renderClusters();
-      if (pins.length && !didFit) {
-        var bounds = window.L.latLngBounds(pins.map(function (pin) { return [pin.lat, pin.lng]; }));
+      var placed = pinCache.concat(jobCache);
+      if (placed.length && !didFit) {
+        var bounds = window.L.latLngBounds(placed.map(function (pin) { return [pin.lat, pin.lng]; }));
         map.invalidateSize();
         map.flyToBounds(bounds, { padding: [24, 24], maxZoom: Math.min(13, maxZoom), duration: 0.9 });
         didFit = true;
-      } else if (!pins.length) {
+      } else if (!placed.length) {
         map.setView([41.58, -71.48], 9);
       }
       if (!lockTown && navigator.geolocation && !draw.located) {
@@ -510,11 +583,13 @@
       }
     }
 
-    function drawGoogle(pins, maxZoom) {
+    function drawGoogle(pins, jobPins, maxZoom) {
       markers.forEach(function (marker) {
         marker.setMap(null);
       });
       markers = [];
+      pinCache = pins || [];
+      jobCache = jobPins || [];
       pins.forEach(function (pin) {
         var marker = new window.google.maps.Marker({
           position: { lat: pin.lat, lng: pin.lng },
@@ -526,16 +601,41 @@
         });
         markers.push(marker);
       });
-      if (pins.length) {
+      (jobPins || []).forEach(function (pin) {
+        var marker = new window.google.maps.Marker({
+          position: { lat: pin.lat, lng: pin.lng },
+          map: map,
+          title: pin.summary || pin.town,
+          icon: {
+            path: window.google.maps.SymbolPath.CIRCLE,
+            scale: 5,
+            fillColor: "#093e52",
+            fillOpacity: 0.55,
+            strokeWeight: 0,
+          },
+        });
+        var info = new window.google.maps.InfoWindow();
+        marker.addListener("click", function () {
+          var node = document.createElement("div");
+          node.textContent = pin.summary || "";
+          info.setContent(node);
+          info.open({ map: map, anchor: marker });
+        });
+        markers.push(marker);
+      });
+      var placed = (pins || []).concat(jobPins || []);
+      if (placed.length) {
         var bounds = new window.google.maps.LatLngBounds();
-        pins.forEach(function (pin) {
+        placed.forEach(function (pin) {
           bounds.extend({ lat: pin.lat, lng: pin.lng });
         });
         map.fitBounds(bounds);
         window.google.maps.event.addListenerOnce(map, "idle", function () {
           if (map.getZoom() > Math.min(12, maxZoom)) map.setZoom(Math.min(12, maxZoom));
+          setCount();
         });
       }
+      setCount();
     }
 
     function refresh(payload) {
@@ -550,9 +650,9 @@
       var bar = root.querySelector(".filters");
       if (bar) root.insertBefore(bar, layout);
       config.maxZoom = payload.maxZoom || config.maxZoom;
-      if (config.mapProvider === "google" && window.google) drawGoogle(payload.pins || [], config.maxZoom);
-      else draw(payload.pins || [], config.maxZoom);
-      if (!(payload.pins || []).length) {
+      if (config.mapProvider === "google" && window.google) drawGoogle(payload.pins || [], payload.jobPins || [], config.maxZoom);
+      else draw(payload.pins || [], payload.jobPins || [], config.maxZoom);
+      if (!(payload.pins || []).length && !(payload.jobPins || []).length) {
         var note = document.createElement("p");
         note.className = "empty";
         note.textContent = "No published jobs match this filter yet.";
@@ -590,6 +690,7 @@
               mapTypeControl: false,
               streetViewControl: false,
             });
+            map.addListener("idle", function () { setCount(); });
           });
         }
         return loadLeaflet().then(function (L) {
