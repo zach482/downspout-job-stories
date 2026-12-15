@@ -47,6 +47,7 @@ export async function backfillPinPreviews(
     .prepare(
       `SELECT pin_key, hcp_job_id, completed_month FROM job_pins
        WHERE completed_month LIKE '2026-%' AND hcp_job_id != '' AND COALESCE(preview_status, '') != 'done'
+         AND COALESCE(service, '') != 'christmas-light-takedown'
        ORDER BY completed_month DESC, pin_key ASC
        LIMIT ?`,
     )

@@ -97,6 +97,12 @@ export const TOWN_CENTERS: TownCenter[] = [
   { name: "Blackstone", state: "MA", lat: 42.0176, lng: -71.5331, zips: ["01504"] },
   { name: "Uxbridge", state: "MA", lat: 42.0773, lng: -71.6295, zips: ["01569"] },
   { name: "Norfolk", state: "MA", lat: 42.1195, lng: -71.3251, zips: ["02056"] },
+  { name: "Wakefield", state: "RI", lat: 41.4375, lng: -71.5003, zips: [] },
+  { name: "Saunderstown", state: "RI", lat: 41.5104, lng: -71.4248, zips: ["02874"] },
+  { name: "Greenville", state: "RI", lat: 41.8715, lng: -71.5528, zips: [] },
+  { name: "Boston", state: "MA", lat: 42.3601, lng: -71.0589, zips: ["02108", "02109", "02110", "02111", "02113", "02114", "02115", "02116", "02118", "02119", "02120", "02121", "02122", "02124", "02125", "02127", "02128", "02129", "02130", "02131", "02132", "02134", "02135", "02136", "02210", "02215"] },
+  { name: "Sutton", state: "MA", lat: 42.1501, lng: -71.7634, zips: ["01590"] },
+  { name: "Worcester", state: "MA", lat: 42.2626, lng: -71.8023, zips: ["01602", "01603", "01604", "01605", "01606", "01607", "01608", "01609", "01610"] },
 ];
 
 export function normalizePlace(value: string): string {
