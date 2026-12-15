@@ -5,11 +5,12 @@ import zlib from "zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, dbFile, getDb } from "../src/lib/db";
 import type { HcpClient, HcpJob } from "../src/lib/hcp";
-import { centroidFromGeocode, jobPinDraft, jitterJob, listJobPins, listNearbyPins, publicPinId, recordJobPin, syncJobPins } from "../src/lib/job-pins";
+import { centroidFromGeocode, isTakedownOnlyJob, jobPinDraft, jitterJob, listJobPins, listNearbyPins, publicPinId, recordJobPin, revalidateStoredPinLocations, syncJobPins } from "../src/lib/job-pins";
 import { listMapPins } from "../src/lib/jobs";
+import { backfillPinPreviews } from "../src/lib/pin-previews";
 import { distanceFeet } from "../src/lib/privacy";
 import { syncJobLimit } from "../src/lib/sync";
-import { townCenter, TOWN_CENTERS } from "../src/lib/towns";
+import { townByZip, townCenter, TOWN_CENTERS } from "../src/lib/towns";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-pins-"));
 const STREET = "742 Evergreen Terrace";
@@ -267,7 +268,7 @@ describe("2026 job pins", () => {
     expect(flag.value).toBe("1");
   });
 
-  it("jitters a geocoded house, and ignores a result that is only the town center", async () => {
+  it("jitters a geocoded house that sits in the job's town", async () => {
     process.env.GOOGLE_PLACES_API_KEY = "places-test-key";
     const house = { lat: 41.73, lng: -71.48 };
     const calls: { url: string; fieldMask?: string }[] = [];
@@ -288,7 +289,7 @@ describe("2026 job pins", () => {
     delete process.env.GOOGLE_PLACES_API_KEY;
     expect(placed).toBe(true);
     expect(calls[0].url).toBe("https://places.googleapis.com/v1/places:searchText");
-    expect(calls[0].fieldMask).toBe("places.location");
+    expect(calls[0].fieldMask).toBe("places.location,places.addressComponents");
     const pin = listJobPins().find((item) => item.service === "gutter-cleaning" && item.town === "Warwick");
     const saved = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'house_geocode'`).get() as { lat: number; lng: number };
     const center = { lat: 41.7001, lng: -71.4162 };
@@ -299,13 +300,18 @@ describe("2026 job pins", () => {
 
     process.env.GOOGLE_PLACES_API_KEY = "places-test-key";
     const townFetcher = (async () =>
-      new Response(JSON.stringify({ places: [{ location: { latitude: center.lat, longitude: center.lng } }] }), { status: 200 })) as typeof fetch;
-    const errors: string[] = [];
-    const errorSpy = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
-    const rejected = await recordJobPin(
+      new Response(
+        JSON.stringify({
+          places: [
+            {
+              location: { latitude: center.lat, longitude: center.lng },
+              addressComponents: [{ shortText: "RI", types: ["administrative_area_level_1"] }],
+            },
+          ],
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    const nearCenter = await recordJobPin(
       job({
         id: "town_center_geocode",
         address: { street: "1 Main Street", city: "Warwick", state: "RI", zip: "02889" },
@@ -314,12 +320,200 @@ describe("2026 job pins", () => {
       [],
       townFetcher,
     );
-    console.error = errorSpy;
     delete process.env.GOOGLE_PLACES_API_KEY;
-    expect(rejected).toBe(false);
-    expect(getDb().prepare(`SELECT pin_key FROM job_pins WHERE hcp_job_id = 'town_center_geocode'`).get()).toBeUndefined();
-    expect(errors.join(" ")).toContain("town center");
-    expect(errors.join(" ")).not.toContain("1 Main Street");
+    expect(nearCenter).toBe(true);
+    const centerPin = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'town_center_geocode'`).get() as { lat: number; lng: number };
+    expect(distanceFeet(centerPin, center)).toBeGreaterThan(0.15 * 5280 - 40);
+    expect(distanceFeet(centerPin, center)).toBeLessThan(0.3 * 5280 + 40);
+  });
+
+  it("drops takedown-only jobs from the map and keeps the other service on a mixed job", async () => {
+    const takedown = await recordJobPin(
+      job({
+        id: "takedown_only",
+        job_fields: { job_type: { name: "Christmas Light Takedown" } },
+        address: { city: "Warwick", state: "RI", zip: "02889", latitude: HOUSE.lat, longitude: HOUSE.lng },
+      }),
+    );
+    const mixed = await recordJobPin(
+      job({
+        id: "takedown_mixed",
+        description: "Gutter cleaning and christmas light takedown",
+        address: { city: "Warwick", state: "RI", zip: "02889", latitude: HOUSE.lat, longitude: HOUSE.lng },
+      }),
+    );
+    expect(takedown).toBe(false);
+    expect(mixed).toBe(true);
+    expect(isTakedownOnlyJob(job({ id: "takedown_only", job_fields: { job_type: { name: "Christmas Light Takedown" } } }))).toBe(true);
+    const now = new Date().toISOString();
+    getDb()
+      .prepare(
+        `INSERT INTO jobs (id, title, description, town, town_slug, state, zip, exact_lat, exact_lng, pin_mode, status, service_labels, slug, created_at, updated_at)
+         VALUES (?, ?, '', 'Warwick', 'warwick', 'RI', '02889', 41.7, -71.42, 'offset', 'published', ?, ?, ?, ?)`,
+      )
+      .run("story_takedown", "Light takedown", JSON.stringify(["Christmas Light Takedown"]), "light-takedown", now, now);
+    getDb()
+      .prepare(
+        `INSERT INTO jobs (id, title, description, town, town_slug, state, zip, exact_lat, exact_lng, pin_mode, status, service_labels, slug, created_at, updated_at)
+         VALUES (?, ?, '', 'Warwick', 'warwick', 'RI', '02889', 41.71, -71.43, 'offset', 'published', ?, ?, ?, ?)`,
+      )
+      .run("story_mixed", "Gutters and lights", JSON.stringify(["Gutter Cleaning", "Christmas Light Takedown"]), "gutters-and-lights", now, now);
+    const map = listMapPins({ base: "https://jobs.example" });
+    expect(map.jobPins.some((pin) => pin.id && pin.service === "christmas-light-takedown")).toBe(false);
+    expect(map.jobPins.some((pin) => pin.service === "gutter-cleaning" && pin.town === "Warwick")).toBe(true);
+    expect(map.nearbyPins.some((pin) => pin.services.includes("Christmas Light Takedown"))).toBe(false);
+    expect(map.nearbyPins.some((pin) => pin.services.includes("Gutter Cleaning"))).toBe(true);
+    expect(map.services.some((service) => service.slug === "christmas-light-takedown")).toBe(false);
+    expect(map.services.some((service) => service.slug === "christmas-light-installation" || service.slug === "gutter-cleaning")).toBe(true);
+    expect(map.pins.some((pin) => pin.jobs.some((card) => card.slug === "light-takedown"))).toBe(false);
+    const mixedStory = map.pins.find((pin) => pin.jobs.some((card) => card.slug === "gutters-and-lights"));
+    expect(mixedStory?.jobs[0].serviceLabels).toEqual(["Gutter Cleaning"]);
+    getDb()
+      .prepare(
+        `INSERT INTO job_pins (pin_key, hcp_job_id, completed_month, town, town_slug, state, zip, services, service, lat, lng, updated_at)
+         VALUES ('${"c".repeat(64)}', 'takedown_stored', '2026-04', 'Warwick', 'warwick', 'RI', '02889', '["christmas-light-takedown"]', 'christmas-light-takedown', 41.7, -71.42, ?)`,
+      )
+      .run(now);
+    const seen: string[] = [];
+    await backfillPinPreviews(
+      {
+        getJob: async (id: string) => {
+          seen.push(id);
+          return job({ id });
+        },
+        download: async () => null,
+      } as unknown as HcpClient,
+      { caller: async () => ({ content: "{}", promptTokens: 0, completionTokens: 0 }) },
+    );
+    expect(seen).not.toContain("takedown_stored");
+    expect(listJobPins().some((pin) => pin.service === "christmas-light-takedown")).toBe(false);
+  });
+
+  it("rejects a house geocode more than 15 miles away or in another state", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "places-test-key";
+    const exeter = townCenter("Exeter", "RI")!;
+    const outlier = { lat: 41.779, lng: -72.636 };
+    const errors: string[] = [];
+    const errorSpy = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    };
+    const fetcher = (async () =>
+      new Response(
+        JSON.stringify({
+          places: [
+            {
+              location: { latitude: outlier.lat, longitude: outlier.lng },
+              addressComponents: [{ shortText: "CT", types: ["administrative_area_level_1"] }],
+            },
+          ],
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    const placed = await recordJobPin(
+      job({
+        id: "exeter_outlier",
+        address: { street: "9 Pine Street", city: "Exeter", state: "RI", zip: "02822" },
+        job_fields: { job_type: { name: "Gutter Clean" } },
+      }),
+      [],
+      fetcher,
+    );
+    console.error = errorSpy;
+    expect(placed).toBe(true);
+    const saved = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'exeter_outlier'`).get() as { lat: number; lng: number };
+    expect(distanceFeet(saved, exeter)).toBeLessThan(0.3 * 5280 + 40);
+    expect(distanceFeet(saved, outlier)).toBeGreaterThan(15 * 5280);
+    expect(errors.join(" ")).toContain("15 miles");
+    expect(errors.join(" ")).not.toContain("9 Pine Street");
     expect(errors.join(" ")).not.toContain("places-test-key");
+
+    const wrongState = (async () =>
+      new Response(
+        JSON.stringify({
+          places: [
+            {
+              location: { latitude: 41.816, longitude: -71.416 },
+              addressComponents: [{ shortText: "CT", types: ["administrative_area_level_1"] }],
+            },
+          ],
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    const warwick = await recordJobPin(
+      job({
+        id: "warwick_wrong_state",
+        address: { street: "4 Oak Street", city: "Warwick", state: "RI", zip: "02889" },
+        job_fields: { job_type: { name: "Roof Wash" } },
+      }),
+      [],
+      wrongState,
+    );
+    delete process.env.GOOGLE_PLACES_API_KEY;
+    expect(warwick).toBe(true);
+    const warwickPin = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'warwick_wrong_state'`).get() as { lat: number; lng: number };
+    expect(distanceFeet(warwickPin, townCenter("Warwick", "RI")!)).toBeLessThan(0.3 * 5280 + 40);
+    expect(distanceFeet(warwickPin, { lat: 41.816, lng: -71.416 })).toBeGreaterThan(5280);
+
+    getDb().prepare(`INSERT INTO town_geocodes (town_slug, state, lat, lng) VALUES ('quahog', 'RI', 41.55, -71.45)`).run();
+    process.env.GOOGLE_PLACES_API_KEY = "places-test-key";
+    const cachedTown = await recordJobPin(
+      job({
+        id: "quahog_far",
+        address: { street: "2 School Street", city: "Quahog", state: "RI", zip: "" },
+        job_fields: { job_type: { name: "Gutter Clean" } },
+      }),
+      [],
+      (async () =>
+        new Response(JSON.stringify({ places: [{ location: { latitude: 42.2, longitude: -71.45 } }] }), { status: 200 })) as typeof fetch,
+    );
+    delete process.env.GOOGLE_PLACES_API_KEY;
+    expect(cachedTown).toBe(true);
+    const quahog = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'quahog_far'`).get() as { lat: number; lng: number };
+    expect(distanceFeet(quahog, { lat: 41.55, lng: -71.45 })).toBeLessThan(0.3 * 5280 + 40);
+  });
+
+  it("moves an already stored outlier back to the town on the next sync", async () => {
+    const exeter = townCenter("Exeter", "RI")!;
+    const key = "a".repeat(64);
+    getDb()
+      .prepare(
+        `INSERT INTO job_pins (pin_key, hcp_job_id, completed_month, town, town_slug, state, zip, services, service, lat, lng, updated_at)
+         VALUES (?, 'stored_outlier', '2026-03', 'Exeter', 'exeter', 'RI', '02822', '["gutter-cleaning"]', 'gutter-cleaning', 41.779, -72.636, '2026-03-01T00:00:00.000Z')`,
+      )
+      .run(key);
+    expect(revalidateStoredPinLocations()).toBe(1);
+    const moved = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'stored_outlier'`).get() as { lat: number; lng: number };
+    expect(distanceFeet(moved, exeter)).toBeLessThan(0.3 * 5280 + 40);
+    expect(distanceFeet(moved, { lat: 41.779, lng: -72.636 })).toBeGreaterThan(15 * 5280);
+
+    getDb().prepare(`UPDATE job_pins SET lat = 41.779, lng = -72.636 WHERE hcp_job_id = 'stored_outlier'`).run();
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor', '2026-12-01T00:00:00.000Z') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor_reset_v2', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_map_rules_v3', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    const client: HcpClient = {
+      listPinJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
+      listCompletedJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
+      getJob: async () => job({ id: "unused" }),
+      download: async () => null,
+    };
+    const result = await syncJobPins(client);
+    expect(result.full).toBe(false);
+    const afterSync = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'stored_outlier'`).get() as { lat: number; lng: number };
+    expect(distanceFeet(afterSync, exeter)).toBeLessThan(0.3 * 5280 + 40);
+  });
+
+  it("resolves the added villages and cities", () => {
+    expect(townCenter("Wakefield", "RI")).toEqual({ lat: 41.4375, lng: -71.5003 });
+    expect(townCenter("Saunderstown", "RI")).toEqual({ lat: 41.5104, lng: -71.4248 });
+    expect(townCenter("Greenville", "RI")).toEqual({ lat: 41.8715, lng: -71.5528 });
+    expect(townCenter("Boston", "MA")).toEqual({ lat: 42.3601, lng: -71.0589 });
+    expect(townCenter("Sutton", "MA")).toEqual({ lat: 42.1501, lng: -71.7634 });
+    expect(townCenter("Worcester", "MA")).toEqual({ lat: 42.2626, lng: -71.8023 });
+    expect(townByZip("02879")?.name).toBe("South Kingstown");
+    expect(townByZip("02828")?.name).toBe("Smithfield");
+    expect(townByZip("02874")?.name).toBe("Saunderstown");
+    expect(townByZip("01590")?.name).toBe("Sutton");
+    expect(townByZip("01608")?.name).toBe("Worcester");
   });
 });

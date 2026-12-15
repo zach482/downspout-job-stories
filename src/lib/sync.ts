@@ -25,7 +25,7 @@ import {
   unpublishByHcpId,
   upsertMappedJob,
 } from "./jobs";
-import { deleteJobPinByHcpId, recordJobPin, syncJobPins } from "./job-pins";
+import { deleteJobPinByHcpId, isTakedownOnlyJob, recordJobPin, syncJobPins } from "./job-pins";
 import { backfillPinPreviews } from "./pin-previews";
 import { downscaleForVision } from "./composites";
 import { classifyAndPair, rebuildComposites, selectStoryPhotos } from "./pairing";
@@ -114,7 +114,7 @@ export async function saveJobPhotos(
   options?: { source?: string; downloadFile?: HcpClient["downloadFile"]; budget?: PhotoBudget },
 ): Promise<number> {
   const attachments = (job.attachments || []).filter((attachment) => attachment?.url);
-  if (process.env.XAI_API_KEY?.trim() && options?.source !== "seed") {
+  if (process.env.XAI_API_KEY?.trim() && options?.source !== "seed" && !isTakedownOnlyJob(job)) {
     return saveVisionKeepers(job, jobId, download, options, attachments);
   }
   const existing = getDb()

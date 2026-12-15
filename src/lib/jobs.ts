@@ -5,7 +5,7 @@ import { getSettings } from "./settings";
 import { confirmedReviewsForJobs } from "./google-reviews";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
 import { matchKeysFromCustomer, publicAuthorInitials } from "./review-match";
-import { listJobPins, listNearbyPins, type NearbyPin, type PublicJobPin } from "./job-pins";
+import { listJobPins, listNearbyPins, TAKEDOWN_SLUG, type NearbyPin, type PublicJobPin } from "./job-pins";
 import { guessServiceWithGrok, resolveServiceRules, serviceLabel, slugHasEquipmentName, titleFromServices, type HubSlug } from "./service-resolve";
 import { PROJECT_SERVICES, completedStatus, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
@@ -230,6 +230,11 @@ export type MappedJob = {
   customerInitials: string;
   customerNameHash: string;
 };
+
+function takedownOnlyLabels(labels: string[]): boolean {
+  const specific = labels.filter((label) => label !== "Residential" && label !== "Commercial");
+  return specific.length > 0 && specific.every((label) => serviceSlug(label) === TAKEDOWN_SLUG);
+}
 
 function labelsOf(row: JobRow): string[] {
   try {
@@ -491,6 +496,7 @@ export function listMapPins(options: { base: string; town?: string; service?: st
 
   const groups = new Map<string, JobRow[]>();
   for (const row of rows) {
+    if (takedownOnlyLabels(labelsOf(row))) continue;
     const key =
       row.pin_mode === "town_center"
         ? `town:${row.town_slug}:${row.address_fingerprint || row.id}`
@@ -519,7 +525,12 @@ export function listMapPins(options: { base: string; town?: string; service?: st
     if (!pin) continue;
     const jobs = ordered
       .sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""))
-      .map((row) => toPublicCard(row, photoMap.get(row.id) || [], reviewMap.get(row.id) || [], options.base));
+      .map((row) => {
+        const card = toPublicCard(row, photoMap.get(row.id) || [], reviewMap.get(row.id) || [], options.base);
+        card.serviceLabels = card.serviceLabels.filter((label) => serviceSlug(label) !== TAKEDOWN_SLUG);
+        return card;
+      });
+    if (!jobs.length) continue;
     const labelSource = ordered.find((row) => row.neighborhood) || ordered[0];
     pins.push({
       id: `pin_${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}`,
@@ -539,7 +550,10 @@ export function listMapPins(options: { base: string; town?: string; service?: st
   const services = new Map<string, string>();
   for (const row of publishedRows()) {
     towns.set(row.town_slug, row.town);
-    for (const label of labelsOf(row)) services.set(serviceSlug(label), label);
+    for (const label of labelsOf(row)) {
+      if (serviceSlug(label) === TAKEDOWN_SLUG) continue;
+      services.set(serviceSlug(label), label);
+    }
   }
   for (const pin of jobPins) {
     towns.set(slugify(pin.town), pin.town);

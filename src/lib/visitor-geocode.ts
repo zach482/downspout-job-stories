@@ -108,15 +108,29 @@ async function placeLocation(placeId: string, key: string, fetcher: typeof fetch
   return pointFromLocation(data.location);
 }
 
+type AddressComponent = { shortText?: string; longText?: string; types?: string[] };
+
+export type HouseHit = LatLng & { state: string | null };
+
 /** House and free-text lookup. Field mask is location only. */
 export async function searchTextLocation(query: string, key = apiKey(), fetcher: typeof fetch = fetch): Promise<LatLng | null> {
+  const hit = await searchText(query, "places.location", key, fetcher);
+  return hit ? { lat: hit.lat, lng: hit.lng } : null;
+}
+
+/** House lookup that also reads the state, so a hit in another state can be rejected. */
+export async function searchTextHouse(query: string, key = apiKey(), fetcher: typeof fetch = fetch): Promise<HouseHit | null> {
+  return searchText(query, "places.location,places.addressComponents", key, fetcher);
+}
+
+async function searchText(query: string, fieldMask: string, key: string, fetcher: typeof fetch): Promise<HouseHit | null> {
   const textQuery = query.trim().slice(0, 200);
   if (!key || !textQuery) return null;
   let response: Response;
   try {
     response = await fetcher(`${PLACES}/places:searchText`, {
       method: "POST",
-      headers: placesHeaders(key, "places.location"),
+      headers: placesHeaders(key, fieldMask),
       body: JSON.stringify({ textQuery, regionCode: "US" }),
     });
   } catch {
@@ -127,6 +141,21 @@ export async function searchTextLocation(query: string, key = apiKey(), fetcher:
     await logPlacesError(response);
     return null;
   }
-  const data = (await response.json()) as { places?: { location?: { latitude?: unknown; longitude?: unknown } }[] };
-  return pointFromLocation(data.places?.[0]?.location);
+  const data = (await response.json()) as {
+    places?: { location?: { latitude?: unknown; longitude?: unknown }; addressComponents?: AddressComponent[] }[];
+  };
+  const place = data.places?.[0];
+  const point = pointFromLocation(place?.location);
+  if (!point) return null;
+  return { ...point, state: stateFromComponents(place?.addressComponents) };
+}
+
+function stateFromComponents(components: AddressComponent[] | undefined): string | null {
+  if (!Array.isArray(components)) return null;
+  for (const component of components) {
+    if (!(component.types || []).includes("administrative_area_level_1")) continue;
+    const code = (component.shortText || component.longText || "").trim();
+    if (code) return code;
+  }
+  return null;
 }

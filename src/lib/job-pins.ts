@@ -3,7 +3,7 @@ import { getDb } from "./db";
 import { appSecret } from "./constants";
 import { lineItemNames, parseCoord, type HcpClient, type HcpJob } from "./hcp";
 import { distanceFeet, round6 } from "./privacy";
-import { searchTextLocation } from "./visitor-geocode";
+import { searchTextHouse, searchTextLocation } from "./visitor-geocode";
 import { resolveServiceRules, serviceLabel, type HubSlug } from "./service-resolve";
 import { completedStatus, serviceMatches } from "./services";
 import { townByZip, townCenter } from "./towns";
@@ -17,7 +17,10 @@ const FEET_PER_DEG_LAT = 364488;
 const MAX_PIN_PAGES = 80;
 const CURSOR_KEY = "job_pin_cursor";
 const CURSOR_RESET_FLAG = "job_pin_cursor_reset_v2";
-const TOWN_CENTER_FEET = 100 * 3.280839895;
+const MAP_RULES_FLAG = "job_pin_map_rules_v3";
+const HOUSE_MILES = 15;
+
+export const TAKEDOWN_SLUG = "christmas-light-takedown";
 
 const TRADE = new Set<string>([
   "roof-wash",
@@ -97,8 +100,28 @@ function embeddedLines(job: HcpJob): string[] {
 }
 
 export type PinDraft =
-  | { ok: true; pin: Omit<StoredPin, "lat" | "lng">; source: { lat: number; lng: number } | null }
+  | { ok: true; pin: Omit<StoredPin, "lat" | "lng">; services: HubSlug[]; source: { lat: number; lng: number } | null }
   | { ok: false; reason: "not-completed" | "not-year" | "no-town" | "no-service" };
+
+export function mapTradeSlugs(slugs: string[]): HubSlug[] {
+  const kept: HubSlug[] = [];
+  for (const slug of slugs) {
+    if (slug === TAKEDOWN_SLUG || !TRADE.has(slug)) continue;
+    if (!kept.includes(slug as HubSlug)) kept.push(slug as HubSlug);
+  }
+  return kept;
+}
+
+export function isTakedownOnlyJob(job: HcpJob, lineItems: string[] = []): boolean {
+  const resolved = resolveServiceRules({
+    jobType: job.job_fields?.job_type?.name || "",
+    tags: (job.tags || []).filter((tag) => tag.trim().toLowerCase() !== "5 star review"),
+    lineItems: [...embeddedLines(job), ...lineItems],
+    summary: job.description || "",
+  });
+  const trades = resolved.slugs.filter((slug) => TRADE.has(slug));
+  return trades.length > 0 && mapTradeSlugs(trades).length === 0;
+}
 
 /**
  * Keyword resolution only. Never calls Grok.
@@ -123,7 +146,8 @@ export function jobPinDraft(job: HcpJob, lineItems: string[] = []): PinDraft {
     lineItems: [...embeddedLines(job), ...lineItems],
     summary: job.description || "",
   });
-  const service = resolved.slugs.find((slug): slug is HubSlug => TRADE.has(slug));
+  const services = mapTradeSlugs(resolved.slugs);
+  const service = services[0];
   if (!service) return { ok: false, reason: "no-service" };
   const lat = parseCoord(job.address?.latitude ?? job.address?.lat ?? job.latitude);
   const lng = parseCoord(job.address?.longitude ?? job.address?.lng ?? job.longitude);
@@ -131,6 +155,7 @@ export function jobPinDraft(job: HcpJob, lineItems: string[] = []): PinDraft {
   return {
     ok: true,
     source,
+    services,
     pin: {
       pinKey: pinKey(job.id),
       hcpJobId: job.id,
@@ -294,25 +319,47 @@ async function geocodeHouse(
   const cached = getDb().prepare(`SELECT lat, lng FROM address_geocodes WHERE address_hash = ?`).get(hash) as
     | { lat: number; lng: number }
     | undefined;
-  if (cached && !isTownCenter(cached, town, state, zip)) return cached;
+  if (cached && housePointNearTown(cached, town, state, zip)) return cached;
+  if (cached) getDb().prepare(`DELETE FROM address_geocodes WHERE address_hash = ?`).run(hash);
   if (!key) return null;
   const address = [street, town, state, zip, "USA"].filter(Boolean).join(", ");
-  const point = await searchTextLocation(address, key, fetcher);
-  if (!point || isTownCenter(point, town, state, zip)) {
-    if (point) console.error("Google Places searchText returned the town center, not a house");
+  const hit = await searchTextHouse(address, key, fetcher);
+  if (!hit || !housePointNearTown(hit, town, state, zip, hit.state)) {
+    if (hit) console.error("Google Places house result was more than 15 miles from the town or in another state");
     return null;
   }
-  getDb().prepare(`INSERT INTO address_geocodes (address_hash, lat, lng) VALUES (?, ?, ?) ON CONFLICT(address_hash) DO NOTHING`).run(hash, point.lat, point.lng);
-  return point;
+  getDb()
+    .prepare(`INSERT INTO address_geocodes (address_hash, lat, lng) VALUES (?, ?, ?) ON CONFLICT(address_hash) DO NOTHING`)
+    .run(hash, hit.lat, hit.lng);
+  return { lat: hit.lat, lng: hit.lng };
 }
 
-function isTownCenter(point: { lat: number; lng: number }, town: string, state: string, zip: string): boolean {
-  const center = bundledCentroid(town, state, zip);
-  if (!center) return false;
-  return distanceFeet(point, center) < TOWN_CENTER_FEET;
+/** A house point has to sit in the job's state and within about 15 miles of that town. */
+export function housePointNearTown(
+  point: { lat: number; lng: number },
+  town: string,
+  state: string,
+  zip: string,
+  resultState?: string | null,
+): boolean {
+  const found = stateCode(resultState);
+  const wanted = stateCode(state);
+  if (found && wanted && found !== wanted) return false;
+  const center = bundledCentroid(town, state, zip) || cachedCentroid(slugify(town), state);
+  if (!center) return true;
+  return distanceFeet(point, center) <= HOUSE_MILES * FEET_PER_MILE;
 }
 
-function writePin(pin: StoredPin): void {
+function stateCode(value: string | null | undefined): string {
+  const raw = (value || "").trim().toLowerCase();
+  if (raw === "ri" || raw === "rhode island") return "RI";
+  if (raw === "ct" || raw === "connecticut") return "CT";
+  if (raw === "ma" || raw === "massachusetts") return "MA";
+  if (/^[a-z]{2}$/.test(raw)) return raw.toUpperCase();
+  return "";
+}
+
+function writePin(pin: StoredPin, services: string[]): void {
   getDb()
     .prepare(
       `INSERT INTO job_pins (pin_key, hcp_job_id, completed_month, town, town_slug, state, zip, services, service, lat, lng, updated_at)
@@ -338,7 +385,7 @@ function writePin(pin: StoredPin): void {
       pin.townSlug,
       pin.state,
       pin.zip,
-      JSON.stringify([pin.service]),
+      JSON.stringify(services.length ? services : [pin.service]),
       pin.service,
       pin.lat,
       pin.lng,
@@ -354,13 +401,16 @@ export async function recordJobPin(job: HcpJob, lineItems: string[] = [], fetche
   }
   const street = (job.address?.street || "").trim();
   let source = draft.source;
+  if (source && !housePointNearTown(source, draft.pin.town, draft.pin.state, draft.pin.zip)) source = null;
   if (!source && street) source = await geocodeHouse(job, draft.pin.town, draft.pin.state, draft.pin.zip, fetcher);
-  if (!source && !street) {
-    source = bundledCentroid(draft.pin.town, draft.pin.state, draft.pin.zip) || (await centroidFor(draft.pin.town, draft.pin.state, draft.pin.zip, fetcher));
+  if (!source) {
+    source =
+      bundledCentroid(draft.pin.town, draft.pin.state, draft.pin.zip) ||
+      (await centroidFor(draft.pin.town, draft.pin.state, draft.pin.zip, fetcher));
   }
   if (!source) return false;
   const point = jitterJob(draft.pin.hcpJobId, source.lat, source.lng);
-  writePin({ ...draft.pin, lat: point.lat, lng: point.lng });
+  writePin({ ...draft.pin, lat: point.lat, lng: point.lng }, draft.services);
   return true;
 }
 
@@ -465,15 +515,39 @@ export async function syncJobPins(
     getDb().prepare(`DELETE FROM job_pins WHERE updated_at < ?`).run(started);
   }
   getDb().prepare(`DELETE FROM job_pins WHERE completed_month NOT LIKE '2026-%'`).run();
+  revalidateStoredPinLocations();
   if (maxUpdated) putSetting(CURSOR_KEY, maxUpdated);
-  if (full) putSetting(CURSOR_RESET_FLAG, "1");
+  if (full) {
+    putSetting(CURSOR_RESET_FLAG, "1");
+    putSetting(MAP_RULES_FLAG, "1");
+  }
   return { seen, kept, skipped, pages: pagesFetched, lineLookups, full };
 }
 
 function shouldResetPinCursor(): boolean {
-  if (setting(CURSOR_RESET_FLAG) !== "1") return true;
+  if (setting(CURSOR_RESET_FLAG) !== "1" || setting(MAP_RULES_FLAG) !== "1") return true;
   const missing = getDb().prepare(`SELECT COUNT(*) AS c FROM job_pins WHERE lat IS NULL OR lng IS NULL`).get() as { c: number };
   return missing.c > 0;
+}
+
+/** Stored pins are jittered. One more than about 15 miles from its town is replaced with the town centroid. */
+export function revalidateStoredPinLocations(): number {
+  const rows = getDb()
+    .prepare(`SELECT pin_key, hcp_job_id, lat, lng, town, state, zip FROM job_pins WHERE lat IS NOT NULL AND lng IS NOT NULL`)
+    .all() as { pin_key: string; hcp_job_id: string; lat: number; lng: number; town: string; state: string; zip: string }[];
+  const limit = (HOUSE_MILES + MAX_MILES) * FEET_PER_MILE;
+  let fixed = 0;
+  for (const row of rows) {
+    const center = bundledCentroid(row.town, row.state, row.zip) || cachedCentroid(slugify(row.town), row.state);
+    if (!center) continue;
+    if (distanceFeet({ lat: row.lat, lng: row.lng }, center) <= limit) continue;
+    const point = jitterJob(row.hcp_job_id || row.pin_key, center.lat, center.lng);
+    getDb()
+      .prepare(`UPDATE job_pins SET lat = ?, lng = ?, updated_at = ? WHERE pin_key = ?`)
+      .run(point.lat, point.lng, new Date().toISOString(), row.pin_key);
+    fixed += 1;
+  }
+  return fixed;
 }
 
 export type NearbyPin = {
@@ -498,7 +572,7 @@ function serviceLabels(raw: string, fallback: string): string[] {
   if (!slugs.length && fallback) slugs = [fallback];
   const labels: string[] = [];
   for (const slug of slugs) {
-    if (!TRADE.has(slug)) continue;
+    if (slug === TAKEDOWN_SLUG || !TRADE.has(slug)) continue;
     const label = serviceLabel(slug);
     if (!labels.includes(label)) labels.push(label);
   }
@@ -538,7 +612,7 @@ export function listJobPins(options?: { base?: string; town?: string; service?: 
       const slug = slugify(needle);
       if (row.town_slug !== slug && row.town.toLowerCase() !== needle && row.town_slug !== needle) continue;
     }
-    if (!TRADE.has(row.service)) continue;
+    if (row.service === TAKEDOWN_SLUG || !TRADE.has(row.service)) continue;
     if (options?.service && !serviceMatches([serviceLabel(row.service)], options.service)) continue;
     const id = publicPinId(row.pin_key);
     pins.push({
