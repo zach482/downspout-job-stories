@@ -9,11 +9,14 @@ import {
   PHOTO_MAX_EDGE,
   _setFreeBytesForTests,
   compressImageFile,
+  dropDraftsBeyondLimit,
   waitForDisk,
 } from "../src/lib/disk";
-import { downloadAttachmentFile } from "../src/lib/hcp";
 import { bufferHasExif } from "../src/lib/exif";
-import { ingestHcpJob } from "../src/lib/sync";
+import { downloadAttachmentFile, type HcpJob } from "../src/lib/hcp";
+import { selectStoryPhotos } from "../src/lib/pairing";
+import { ingestHcpJob, mostRecentCompleted, syncJobLimit } from "../src/lib/sync";
+import { estimateSyncVisionCost } from "../src/lib/vision";
 
 async function noisyJpeg(width: number, height: number): Promise<Buffer> {
   const raw = Buffer.alloc(width * height * 3);
@@ -146,5 +149,57 @@ describe("photo disk limits", () => {
       },
     );
     expect(capped.photosSaved).toBe(1);
+  });
+
+  it("keeps the 500 most recent completed jobs and only a matched before/after set", () => {
+    expect(syncJobLimit()).toBe(500);
+    const jobs = [1, 2, 3].map(
+      (day) =>
+        ({
+          id: `job_${day}`,
+          work_timestamps: { completed_at: `2026-01-0${day}T00:00:00.000Z` },
+        }) as HcpJob,
+    );
+    expect(mostRecentCompleted(jobs, 2).map((job) => job.id)).toEqual(["job_3", "job_2"]);
+    expect(estimateSyncVisionCost(500, 12)).toBeCloseTo(4.97, 2);
+    const photos = [
+      { label: "before" as const, flags: [], boxes: [] },
+      { label: "after" as const, flags: [], boxes: [] },
+      { label: "before" as const, flags: [], boxes: [] },
+      { label: "after" as const, flags: [], boxes: [] },
+      { label: "other" as const, flags: ["face"], boxes: [] },
+    ];
+    expect(selectStoryPhotos(photos, { beforeIndex: 1, afterIndex: 2, heroIndex: 2, confidence: 0.9, reason: "front" }, 4)).toHaveLength(4);
+    expect(selectStoryPhotos(photos, { beforeIndex: 1, afterIndex: 2, heroIndex: 2, confidence: 0.9, reason: "front" }, 2)).toEqual([0, 1]);
+    expect(selectStoryPhotos([{ label: "before", flags: [], boxes: [] }], null, 4)).toEqual([]);
+  });
+
+  it("deletes draft jobs outside the recent limit and leaves published jobs", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-keep-"));
+    process.env.DATA_DIR = dir;
+    process.env.DISABLE_AUTO_SEED = "1";
+    closeDb();
+    const now = new Date().toISOString();
+    const insert = getDb().prepare(
+      `INSERT INTO jobs (id, title, town, town_slug, state, zip, slug, status, completed_at, created_at, updated_at)
+       VALUES (?, ?, 'Warwick', 'warwick', 'RI', '02889', ?, ?, ?, ?, ?)`,
+    );
+    insert.run("old-draft", "Old", "old-draft", "draft", "2020-01-01T00:00:00.000Z", now, now);
+    insert.run("new-draft", "New", "new-draft", "draft", "2026-06-01T00:00:00.000Z", now, now);
+    insert.run("published-old", "Live", "published-old", "published", "2019-01-01T00:00:00.000Z", now, now);
+    const photos = path.join(dir, "uploads", "photos");
+    fs.mkdirSync(photos, { recursive: true });
+    fs.writeFileSync(path.join(photos, "old.jpg"), Buffer.from("old-photo"));
+    getDb()
+      .prepare(
+        `INSERT INTO photos (id, job_id, storage_key, is_cover, role, sort_order, alt, created_at)
+         VALUES ('p-old', 'old-draft', 'photos/old.jpg', 0, 'general', 0, '', ?)`,
+      )
+      .run(now);
+    expect(dropDraftsBeyondLimit(1)).toBe(1);
+    expect(getDb().prepare(`SELECT id FROM jobs WHERE id = 'old-draft'`).get()).toBeUndefined();
+    expect(fs.existsSync(path.join(photos, "old.jpg"))).toBe(false);
+    expect(getDb().prepare(`SELECT id FROM jobs WHERE id = 'new-draft'`).get()).toBeTruthy();
+    expect(getDb().prepare(`SELECT id FROM jobs WHERE id = 'published-old'`).get()).toBeTruthy();
   });
 });

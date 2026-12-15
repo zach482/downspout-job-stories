@@ -16,6 +16,14 @@ import {
 } from "./vision";
 
 export const HIGH_CONFIDENCE = 0.8;
+/** One matched pair, plus a second pair when VISION_MAX_PHOTOS is 4. */
+export const VISION_KEEP_DEFAULT = 4;
+
+export function visionKeepLimit(): number {
+  const raw = Number(process.env.VISION_MAX_PHOTOS ?? VISION_KEEP_DEFAULT);
+  if (!Number.isFinite(raw)) return VISION_KEEP_DEFAULT;
+  return Math.min(4, Math.max(2, Math.round(raw)));
+}
 export const DEFAULT_VISION_BATCH = 8;
 export const DEFAULT_VISION_DELAY_MS = 1200;
 
@@ -89,6 +97,51 @@ export function choosePair(
     confidence: replaced ? Math.min(confidence, 0.55) : confidence,
     reason: suggested?.reason || "Matched from capture time.",
   };
+}
+
+/**
+ * Keep 1–2 befores and 1–2 afters: the best same-angle pair, then a second pair
+ * when the cap allows. Returns no indexes unless both sides exist.
+ */
+export function selectStoryPhotos(
+  photos: { label: VisionLabel; flags: string[]; boxes: { flag: string }[] }[],
+  suggested: {
+    beforeIndex: number | null;
+    afterIndex: number | null;
+    heroIndex: number | null;
+    confidence: number;
+    reason: string;
+  } | null,
+  maxPhotos = visionKeepLimit(),
+): number[] {
+  const first = choosePair(photos, suggested);
+  if (!first) return [];
+  const chosen = [first.beforeIndex, first.afterIndex];
+  if (maxPhotos <= 2) return chosen;
+  const used = new Set(chosen);
+  const usable = (index: number, label: "before" | "after") => {
+    const photo = photos[index];
+    return Boolean(photo && photo.label === label && !photo.flags.includes("screenshot") && photoUsable(photo.flags, photo.boxes));
+  };
+  const farthest = (label: "before" | "after") => {
+    const pool = photos
+      .map((_, index) => index)
+      .filter((index) => !used.has(index) && usable(index, label));
+    pool.sort((a, b) => {
+      const gap = (index: number) => Math.min(...chosen.map((pick) => Math.abs(pick - index)));
+      return gap(b) - gap(a);
+    });
+    return pool[0];
+  };
+  const extraBefore = farthest("before");
+  const extraAfter = farthest("after");
+  if (maxPhotos >= 4 && extraBefore != null && extraAfter != null) {
+    chosen.push(extraBefore, extraAfter);
+  } else if (maxPhotos >= 3) {
+    const extra = extraBefore ?? extraAfter;
+    if (extra != null) chosen.push(extra);
+  }
+  return chosen.slice(0, maxPhotos);
 }
 
 function sourcePhotos(jobId: string): SourcePhoto[] {
@@ -458,6 +511,68 @@ export function latestVisionRun(): { estimatedCostUsd: number; jobsPaired: numbe
     remaining,
     finishedAt: row.finished_at,
   };
+}
+
+/** Classify draft photos already on disk and delete anything that is not a kept before/after. */
+export async function pruneDraftPhotoLibrary(options?: {
+  limit?: number;
+  caller?: VisionCaller;
+}): Promise<{ jobs: number; removed: number }> {
+  if (!process.env.XAI_API_KEY?.trim()) return { jobs: 0, removed: 0 };
+  const limit = Math.min(8, Math.max(1, options?.limit ?? 4));
+  const jobs = getDb()
+    .prepare(
+      `SELECT id FROM jobs
+       WHERE status = 'draft' AND source != 'seed' AND COALESCE(vision_status, '') != 'kept'
+       ORDER BY completed_at DESC
+       LIMIT ?`,
+    )
+    .all(limit) as { id: string }[];
+  let removed = 0;
+  let worked = 0;
+  for (const job of jobs) {
+    const photos = getDb()
+      .prepare(
+        `SELECT id, storage_key FROM photos WHERE job_id = ? AND COALESCE(asset_kind, '') = '' ORDER BY sort_order ASC, created_at ASC`,
+      )
+      .all(job.id) as { id: string; storage_key: string }[];
+    if (!photos.length) {
+      getDb().prepare(`UPDATE jobs SET vision_status = 'kept' WHERE id = ?`).run(job.id);
+      continue;
+    }
+    const files: Buffer[] = [];
+    for (const photo of photos) {
+      const stored = await readStoredObject(photo.storage_key);
+      const body = stored?.body;
+      files.push(body && body.length ? await downscaleForVision(body).catch(() => body) : Buffer.alloc(0));
+    }
+    const usable = files.map((file, index) => ({ file, index })).filter((item) => item.file.length > 0);
+    const estimate = estimateVisionCostUsd(Math.max(1, usable.length));
+    console.log(`vision cleanup job ${job.id} photos=${usable.length} estimate=$${estimate.toFixed(4)}`);
+    const vision = usable.length ? await classifyJobPhotos(usable.map((item) => item.file), options?.caller) : null;
+    const classified = photos.map((_, index) => {
+      const slot = usable.findIndex((item) => item.index === index);
+      const label = slot >= 0 ? vision?.photos.find((item) => item.index === slot + 1) : undefined;
+      return { label: label?.label || "other", flags: label?.flags || [], boxes: label?.boxes || [] };
+    });
+    const keep = new Set(selectStoryPhotos(classified, vision?.pair || null));
+    for (let index = 0; index < photos.length; index += 1) {
+      if (keep.has(index)) {
+        const label = classified[index].label === "before" ? "before" : "after";
+        getDb().prepare(`UPDATE photos SET suggested_role = ?, vision_label = ? WHERE id = ?`).run(label, label, photos[index].id);
+        continue;
+      }
+      await deleteStoredObject(photos[index].storage_key).catch(() => undefined);
+      getDb().prepare(`DELETE FROM photos WHERE id = ?`).run(photos[index].id);
+      removed += 1;
+    }
+    getDb()
+      .prepare(`UPDATE jobs SET vision_status = 'kept', vision_model = ?, vision_cost_usd = ? WHERE id = ?`)
+      .run(visionModel(), estimate, job.id);
+    if (keep.size >= 2) await rebuildComposites(job.id).catch(() => undefined);
+    worked += 1;
+  }
+  return { jobs: worked, removed };
 }
 
 export { liveVisionCaller };

@@ -169,6 +169,7 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "photos", "vision_label", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "photos", "vision_boxes", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "photos", "asset_kind", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "photos", "needs_redownload", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "jobs", "pair_before_id", "TEXT");
   ensureColumn(db, "jobs", "pair_after_id", "TEXT");
   ensureColumn(db, "jobs", "pair_hero_id", "TEXT");
