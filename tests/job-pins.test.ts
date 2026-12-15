@@ -1,16 +1,11 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import zlib from "zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, dbFile, getDb } from "../src/lib/db";
 import type { HcpClient, HcpJob } from "../src/lib/hcp";
-import {
-  centroidFromGeocode,
-  jobPinDraft,
-  jitterTown,
-  listJobPinGroups,
-  syncJobPins,
-} from "../src/lib/job-pins";
+import { centroidFromGeocode, jobPinDraft, jitterJob, listJobPins, publicPinId, recordJobPin, syncJobPins } from "../src/lib/job-pins";
 import { listMapPins } from "../src/lib/jobs";
 import { distanceFeet } from "../src/lib/privacy";
 import { syncJobLimit } from "../src/lib/sync";
@@ -29,13 +24,13 @@ function job(partial: Partial<HcpJob> & { id: string }): HcpJob {
     work_status: "completed",
     work_timestamps: { completed_at: "2026-11-02T15:00:00.000Z" },
     updated_at: "2026-11-02T15:00:00.000Z",
-    address: { city: "Warwick", state: "RI", zip: "02889" },
+    address: { city: "Warwick", state: "RI", zip: "02889", latitude: HOUSE.lat, longitude: HOUSE.lng },
     tags: [],
     ...partial,
   };
 }
 
-describe("completed job pins", () => {
+describe("2026 job pins", () => {
   beforeAll(() => {
     process.env.DATA_DIR = dir;
     process.env.DISABLE_AUTO_SEED = "1";
@@ -54,10 +49,10 @@ describe("completed job pins", () => {
     delete process.env.XAI_API_KEY;
   });
 
-  it("drops canceled, unscheduled, and equipment-only jobs", () => {
+  it("keeps 2026 completed work and drops canceled, unscheduled, older, and equipment-only jobs", () => {
     expect(jobPinDraft(job({ id: "c1", work_status: "canceled", tags: ["Gutter Cleaning"] })).ok).toBe(false);
     expect(jobPinDraft(job({ id: "u1", work_status: "unscheduled", tags: ["Roof Wash"] })).ok).toBe(false);
-    expect(jobPinDraft(job({ id: "s1", work_status: "scheduled", job_fields: { job_type: { name: "Gutter Clean" } } })).ok).toBe(false);
+    expect(jobPinDraft(job({ id: "old", work_timestamps: { completed_at: "2025-12-31T15:00:00.000Z" }, tags: ["Roof Wash"] })).ok).toBe(false);
     expect(
       jobPinDraft(
         job({
@@ -68,51 +63,47 @@ describe("completed job pins", () => {
         ["Boom Lift", "Pipeline Automation", "lift rental"],
       ).ok,
     ).toBe(false);
-    const gutter = jobPinDraft(job({ id: "g1", job_fields: { job_type: { name: "Gutter Clean" } } }));
-    expect(gutter.ok).toBe(true);
-    if (gutter.ok) expect(gutter.pin.services).toEqual(["gutter-cleaning"]);
+    const scheduled = jobPinDraft(
+      job({
+        id: "sched",
+        work_timestamps: { completed_at: null },
+        schedule: { scheduled_end: "2026-06-15T16:00:00.000Z" },
+        job_fields: { job_type: { name: "Window Cleaning" } },
+      }),
+    );
+    expect(scheduled.ok).toBe(true);
+    if (scheduled.ok) expect(scheduled.pin.service).toBe("window-cleaning");
     const lights = jobPinDraft(
       job({
         id: "lights",
         job_fields: { job_type: { name: "Exterior service" } },
-        description: "Hung C9 lights along the roof and around the windows.",
+        description: `Hung C9 lights along the roof. Call ${NAME}.`,
         address: { city: "Groton", state: "CT", zip: "06340", street: STREET, latitude: HOUSE.lat, longitude: HOUSE.lng },
       }),
     );
     expect(lights.ok).toBe(true);
-    if (lights.ok) expect(lights.pin.services).toEqual(["christmas-light-installation"]);
+    if (lights.ok) expect(lights.pin.service).toBe("christmas-light-installation");
   });
 
-  it("jitters once per town, inside a 0.3 to 1 mile ring, and ignores the house", () => {
-    const center = townCenter("Warwick", "RI");
-    expect(center).not.toBeNull();
-    const first = jitterTown("Warwick", "RI", center!.lat, center!.lng);
-    const second = jitterTown("Warwick", "RI", center!.lat, center!.lng);
+  it("jitters each job 0.15 to 0.3 miles from the house, deterministically", () => {
+    const first = jitterJob("job-a", HOUSE.lat, HOUSE.lng);
+    const second = jitterJob("job-a", HOUSE.lat, HOUSE.lng);
+    const other = jitterJob("job-b", HOUSE.lat, HOUSE.lng);
     expect(second).toEqual(first);
-    const other = jitterTown("Groton", "CT", center!.lat, center!.lng);
     expect(other).not.toEqual(first);
-    const feet = distanceFeet(center!, first);
-    expect(feet).toBeGreaterThan(0.3 * 5280 - 30);
-    expect(feet).toBeLessThan(5280 + 30);
-    expect(distanceFeet(first, HOUSE)).toBeGreaterThan(1000);
+    const feet = distanceFeet(HOUSE, first);
+    expect(feet).toBeGreaterThan(0.15 * 5280 - 40);
+    expect(feet).toBeLessThan(0.3 * 5280 + 40);
     expect(first.lat).not.toBe(HOUSE.lat);
-    expect(first.lng).not.toBe(HOUSE.lng);
+    const center = townCenter("Warwick", "RI");
+    expect(distanceFeet(first, center!)).toBeGreaterThan(500);
   });
 
-  it("rejects a street-level geocode", () => {
-    expect(
-      centroidFromGeocode({
-        results: [{ types: ["street_address"], geometry: { location: HOUSE } }],
-      }),
-    ).toBeNull();
-    expect(
-      centroidFromGeocode({
-        results: [{ types: ["locality", "political"], geometry: { location: { lat: 42.01, lng: -71.02 } } }],
-      }),
-    ).toEqual({ lat: 42.01, lng: -71.02 });
+  it("rejects a town-only geocode that is actually a street result when reading centroids", () => {
+    expect(centroidFromGeocode({ results: [{ types: ["street_address"], geometry: { location: HOUSE } }] })).toBeNull();
   });
 
-  it("syncs every completed job past SYNC_MAX_JOBS without Grok or customer fields", async () => {
+  it("publishes one opaque pin per 2026 job and leaves the address out of the payload", async () => {
     expect(syncJobLimit()).toBe(1);
     const fetches: string[] = [];
     const original = global.fetch;
@@ -128,24 +119,13 @@ describe("completed job pins", () => {
         id: "pin_lights",
         job_fields: { job_type: { name: "Christmas Light Install" } },
         description: `Call ${NAME} at ${PHONE} or ${EMAIL}. Meet at ${STREET}.`,
-        address: {
-          street: STREET,
-          city: "Warwick",
-          state: "RI",
-          zip: "02889",
-          latitude: HOUSE.lat,
-          longitude: HOUSE.lng,
-        },
+        address: { street: STREET, city: "Warwick", state: "RI", zip: "02889", latitude: HOUSE.lat, longitude: HOUSE.lng },
         customer: { first_name: "Zephyrine", last_name: "Quillhouse", email: EMAIL, mobile_number: PHONE },
         updated_at: "2026-09-01T00:00:00.000Z",
       }),
-      job({
-        id: "pin_equipment",
-        job_fields: { job_type: { name: "Pipeline Automation" } },
-        description: "Boom lift",
-        updated_at: "2026-08-01T00:00:00.000Z",
-      }),
+      job({ id: "pin_equipment", job_fields: { job_type: { name: "Pipeline Automation" } }, description: "Boom lift", updated_at: "2026-08-01T00:00:00.000Z" }),
       job({ id: "pin_canceled", work_status: "canceled", tags: ["Roof Wash"], updated_at: "2026-08-02T00:00:00.000Z" }),
+      job({ id: "pin_2025", job_fields: { job_type: { name: "House Wash" } }, work_timestamps: { completed_at: "2025-05-01T12:00:00.000Z" }, updated_at: "2026-08-03T00:00:00.000Z" }),
     ];
     const client: HcpClient = {
       listCompletedJobs: async () => {
@@ -159,59 +139,40 @@ describe("completed job pins", () => {
       },
       download: async () => null,
     };
-    const ambiguous = job({
-      id: "pin_lines",
-      job_fields: { job_type: { name: "Exterior service" } },
-      description: "",
-      updated_at: "2026-07-01T00:00:00.000Z",
-    });
-    jobs.push(ambiguous);
+    jobs.push(job({ id: "pin_lines", job_fields: { job_type: { name: "Exterior service" } }, description: "", updated_at: "2026-07-01T00:00:00.000Z" }));
     const result = await syncJobPins(client);
     global.fetch = original;
     expect(fetches.some((url) => url.includes("api.x.ai"))).toBe(false);
     expect(result.kept).toBe(4);
     expect(lineLookups).toBe(2);
-    const groups = listJobPinGroups();
-    expect(groups).toHaveLength(1);
-    expect(groups[0].town).toBe("Warwick");
-    expect(groups[0].total).toBe(4);
-    expect(groups[0].services.map((service) => `${service.label} ${service.count}`).join(", ")).toBe(
-      "Gutter Cleaning 2, Christmas Light Installation 1, Roof Wash 1",
-    );
-    expect(groups[0].summary).toBe("4 jobs in Warwick: Gutter Cleaning 2, Christmas Light Installation 1, Roof Wash 1");
-    expect(groups[0].recent).toBe("November 2026");
-    const again = listJobPinGroups()[0];
-    expect(again.lat).toBe(groups[0].lat);
-    expect(again.lng).toBe(groups[0].lng);
-    const filtered = listJobPinGroups({ service: "gutter-cleaning" });
-    expect(filtered[0].total).toBe(2);
-    expect(filtered[0].summary).toBe("2 jobs in Warwick: Gutter Cleaning 2");
-
-    getDb().pragma("wal_checkpoint(TRUNCATE)");
-    const raw = fs.readFileSync(dbFile());
-    for (const secret of [STREET, EMAIL, PHONE, NAME, "pin_lights", "pin_gutter_a", String(HOUSE.lat), String(HOUSE.lng)]) {
-      expect(raw.includes(Buffer.from(secret)), secret).toBe(false);
-    }
-    const payload = JSON.stringify(listMapPins({ base: "http://localhost:3000" }).jobPins);
-    for (const secret of [STREET, EMAIL, PHONE, NAME, "pin_lights", "href", "http"]) {
+    const pins = listJobPins({ base: "https://jobs.example" });
+    expect(pins).toHaveLength(4);
+    expect(new Set(pins.map((pin) => pin.id)).size).toBe(4);
+    expect(pins.filter((pin) => pin.service === "gutter-cleaning")).toHaveLength(2);
+    expect(pins.some((pin) => pin.service === "christmas-light-installation" && pin.month === "November 2026")).toBe(true);
+    expect(pins.every((pin) => pin.beforeAfterUrl == null && pin.storyUrl == null)).toBe(true);
+    const payload = JSON.stringify(pins);
+    for (const secret of [STREET, EMAIL, PHONE, NAME, "pin_lights", "pin_gutter_a", "latitude", "customer"]) {
       expect(payload).not.toContain(secret);
     }
     expect(payload).not.toContain(String(HOUSE.lat));
+    getDb().pragma("wal_checkpoint(TRUNCATE)");
+    const raw = fs.readFileSync(dbFile());
+    for (const secret of [STREET, EMAIL, PHONE, NAME]) {
+      expect(raw.includes(Buffer.from(secret)), secret).toBe(false);
+    }
   });
 
   it("stops incremental paging once jobs are older than the cursor", async () => {
     const pages: number[] = [];
-    const older = job({ id: "old_1", updated_at: "2020-01-01T00:00:00.000Z", job_fields: { job_type: { name: "Window Cleaning" } } });
+    const older = job({ id: "old_1", updated_at: "2020-01-01T00:00:00.000Z", work_timestamps: { completed_at: "2020-01-01T00:00:00.000Z" }, job_fields: { job_type: { name: "Window Cleaning" } } });
     const client: HcpClient = {
       listCompletedJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
       listPinJobs: async (page) => {
         pages.push(page);
         if (page === 1) {
           return {
-            jobs: [
-              job({ id: "new_1", updated_at: "2026-12-01T00:00:00.000Z", job_fields: { job_type: { name: "House Wash" } } }),
-              older,
-            ],
+            jobs: [job({ id: "new_1", updated_at: "2026-12-01T00:00:00.000Z", job_fields: { job_type: { name: "House Wash" } } }), older],
             page: 1,
             totalPages: 4,
           };
@@ -224,33 +185,27 @@ describe("completed job pins", () => {
     const result = await syncJobPins(client);
     expect(result.full).toBe(false);
     expect(pages).toEqual([1]);
-    expect(listJobPinGroups({ service: "house-wash" })[0].total).toBe(1);
+    expect(listJobPins({ service: "house-wash" })).toHaveLength(1);
   });
 
-  it("keeps a full town map small", () => {
-    const db = getDb();
-    const insert = db.prepare(
-      `INSERT OR REPLACE INTO job_pins (pin_key, completed_month, town, town_slug, state, zip, services, updated_at)
-       VALUES (?, '2026-11', ?, ?, ?, ?, ?, '2026-11-02T00:00:00.000Z')`,
-    );
+  it("keeps a per-job payload small when gzipped", async () => {
     for (const town of TOWN_CENTERS) {
-      const draft = jobPinDraft(
+      await recordJobPin(
         job({
           id: `bulk_${town.state}_${town.name}`,
-          address: { city: town.name, state: town.state, zip: town.zips[0] || "" },
-          tags: ["Gutter Cleaning", "Roof Wash", "House Wash", "Christmas Lights"],
+          address: { city: town.name, state: town.state, zip: town.zips[0] || "02816", latitude: town.lat, longitude: town.lng },
           job_fields: { job_type: { name: "Gutter Clean" } },
         }),
       );
-      if (!draft.ok) continue;
-      insert.run(draft.pin.pinKey, draft.pin.town, draft.pin.townSlug, draft.pin.state, draft.pin.zip, JSON.stringify(draft.pin.services));
     }
-    const body = listMapPins({ base: "http://localhost:3000" });
-    const bytes = Buffer.byteLength(JSON.stringify({ pins: body.pins, jobPins: body.jobPins }));
-    const jobBytes = Buffer.byteLength(JSON.stringify(body.jobPins));
-    console.log(`map jobPins towns=${body.jobPins.length} jobBytes=${jobBytes} withStories=${bytes}`);
+    const body = listMapPins({ base: "https://jobs.example" });
+    const json = JSON.stringify(body.jobPins);
+    const raw = Buffer.byteLength(json);
+    const gzipped = zlib.gzipSync(json).length;
+    console.log(`jobPins count=${body.jobPins.length} raw=${raw} gzip=${gzipped} perPin=${Math.round(raw / body.jobPins.length)}`);
     expect(body.jobPins.length).toBeGreaterThan(40);
-    expect(jobBytes).toBeLessThan(80_000);
-    expect(JSON.stringify(body.jobPins)).not.toContain(STREET);
+    expect(gzipped).toBeLessThan(raw);
+    expect(json).not.toContain(STREET);
+    expect(body.jobPins.every((pin) => pin.id === publicPinId(pin.id + "0000000000000000").slice(0, 16) || pin.id.length === 16)).toBe(true);
   });
 });

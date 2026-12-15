@@ -198,7 +198,19 @@ function migrate(db: Database.Database): void {
       lng REAL NOT NULL,
       PRIMARY KEY (town_slug, state)
     );
+
+    CREATE TABLE IF NOT EXISTS address_geocodes (
+      address_hash TEXT PRIMARY KEY,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL
+    );
   `);
+  ensureColumn(db, "job_pins", "lat", "REAL");
+  ensureColumn(db, "job_pins", "lng", "REAL");
+  ensureColumn(db, "job_pins", "service", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "job_pins", "preview_key", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "job_pins", "hcp_job_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "job_pins", "preview_status", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "jobs", "pair_before_id", "TEXT");
   ensureColumn(db, "jobs", "pair_after_id", "TEXT");
   ensureColumn(db, "jobs", "pair_hero_id", "TEXT");

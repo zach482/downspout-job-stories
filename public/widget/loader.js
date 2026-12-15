@@ -1,6 +1,6 @@
 /* Downspout Services embeddable widgets.
    Drop a container into Webflow, then load this script once:
-   <div id="ds-job-map" data-town="warwick" data-service="roof-wash"></div>
+   <div id="ds-job-map" data-town="warwick"></div>
    <div id="ds-featured-projects" data-service="house-wash" data-limit="6"></div>
    <div id="ds-neighborhood-widget"></div>
    <div id="ds-job-carousel" data-service="gutter-cleaning" data-limit="8"></div>
@@ -121,6 +121,19 @@
     .cluster { background: transparent; border: 0; }
     .cluster strong { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--ds-teal); color: #fff; font-size: 14px; }
     .count { margin: 0 0 0.5rem; font-weight: 600; color: var(--ds-teal); }
+    .near { margin: 0 0 0.75rem; }
+    .near-title { margin: 0 0 0.35rem; font-weight: 600; color: var(--ds-teal); font-size: 1.05rem; }
+    .near-row { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .near-row input { flex: 1 1 12rem; min-width: 0; font: inherit; font-size: 16px; padding: 0.55rem 0.7rem; border: 1px solid var(--ds-line); border-radius: 0.5rem; background: #fff; }
+    .near-row button { font: inherit; font-size: 16px; padding: 0.55rem 0.8rem; border-radius: 0.5rem; border: 0; background: var(--ds-teal); color: #fff; cursor: pointer; }
+    .near-row button.clear { background: #fff; color: var(--ds-teal); border: 1px solid var(--ds-line); }
+    .suggest { list-style: none; margin: 0.35rem 0 0; padding: 0; background: #fff; border: 1px solid var(--ds-line); border-radius: 0.5rem; max-height: 14rem; overflow: auto; }
+    .suggest button { display: block; width: 100%; text-align: left; background: #fff; border: 0; border-bottom: 1px solid var(--ds-line); padding: 0.6rem 0.7rem; font: inherit; font-size: 16px; cursor: pointer; }
+    .near-count { margin: 0.45rem 0 0; font-weight: 600; }
+    .you-pin { background: transparent; border: 0; }
+    .you-pin span { display: inline-block; background: #093e52; color: #fff; font-size: 12px; font-weight: 700; line-height: 1; padding: 0.28rem 0.45rem; border-radius: 999px; }
+    .leaflet-popup-content img { width: 220px; max-width: 100%; height: auto; display: block; border-radius: 0.4rem; }
+    .leaflet-popup-content a { color: #00b2e2; }
   `;
 
   function api(path) {
@@ -443,7 +456,7 @@
       jobCache.forEach(function (pin) {
         if (!pointInside(pin.lat, pin.lng)) return;
         covered[String(pin.town || "").toLowerCase()] = true;
-        total += pin.total || 0;
+        total += 1;
       });
       pinCache.forEach(function (pin) {
         if (covered[String(pin.town || "").toLowerCase()]) return;
@@ -531,21 +544,61 @@
     }
     function jobPopup(pin) {
       var node = document.createElement("div");
-      node.textContent = pin.summary || "";
+      var title = document.createElement("strong");
+      title.textContent = pin.serviceLabel || "Project";
+      var meta = document.createElement("div");
+      meta.textContent = [pin.town, pin.state].filter(Boolean).join(", ") + (pin.month ? " · " + pin.month : "");
+      node.appendChild(title);
+      node.appendChild(meta);
+      if (pin.beforeAfterUrl) {
+        var img = document.createElement("img");
+        img.alt = "Before and after";
+        img.width = 220;
+        img.height = 110;
+        img.style.width = "220px";
+        img.style.height = "110px";
+        img.style.objectFit = "cover";
+        img.loading = "lazy";
+        img.src = pin.beforeAfterUrl;
+        img.addEventListener("load", function () {
+          img.style.height = "auto";
+        });
+        node.appendChild(img);
+      }
+      if (pin.storyUrl) {
+        var link = document.createElement("a");
+        link.href = pin.storyUrl;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = "View story";
+        node.appendChild(link);
+      }
       return node;
+    }
+    function bindJobPopup(marker, pin) {
+      var node = jobPopup(pin);
+      marker.bindPopup(node, { maxWidth: 260, autoPan: true, autoPanPadding: [28, 28], keepInView: true });
+      var img = node.querySelector("img");
+      if (img) img.addEventListener("load", function () { marker.getPopup().update(); });
+      marker.on("mouseover", function () { marker.openPopup(); });
+      marker.on("click", function () { marker.openPopup(); });
     }
     function renderJobPins() {
       if (!map || !window.L || !jobCache.length) return;
       var zoom = map.getZoom();
-      var spread = zoom >= 12;
-      var groups = gridGroups(jobCache, spread ? 24 : 80);
+      var spread = zoom >= 14;
+      var groups = gridGroups(jobCache, spread ? 8 : 72);
       groups.forEach(function (group) {
-        var total = group.pins.reduce(function (sum, pin) { return sum + (pin.total || 0); }, 0);
-        if (spread && group.pins.length === 1) {
-          var dot = window.L.divIcon({ className: "job-pin", html: "<span></span>", iconSize: [12, 12], iconAnchor: [6, 6] });
-          var marker = window.L.marker([group.lat, group.lng], { icon: dot }).addTo(map);
-          marker.bindPopup(jobPopup(group.pins[0]));
-          markers.push(marker);
+        var total = group.pins.length;
+        if (spread || group.pins.length === 1 && zoom >= 13) {
+          group.pins.forEach(function (pin) {
+            var dot = window.L.divIcon({ className: "job-pin", html: "<span></span>", iconSize: [12, 12], iconAnchor: [6, 6] });
+            var marker = window.L.marker([pin.lat, pin.lng], { icon: dot }).addTo(map);
+            var el = marker.getElement();
+            if (el && pin.beforeAfterUrl) el.setAttribute("data-photo", "1");
+            bindJobPopup(marker, pin);
+            markers.push(marker);
+          });
           return;
         }
         var heat = window.L.divIcon({
@@ -555,8 +608,8 @@
           iconAnchor: [18, 18],
         });
         var bubble = window.L.marker([group.lat, group.lng], { icon: heat }).addTo(map);
-        if (group.pins.length === 1) bubble.bindPopup(jobPopup(group.pins[0]));
-        else bubble.on("click", function () { map.flyTo([group.lat, group.lng], Math.min(zoom + 2, 13), { duration: 0.5 }); });
+        if (group.pins.length === 1) bindJobPopup(bubble, group.pins[0]);
+        else bubble.on("click", function () { map.flyTo([group.lat, group.lng], Math.min(zoom + 2, 15), { duration: 0.5 }); });
         markers.push(bubble);
       });
     }
@@ -605,7 +658,7 @@
         var marker = new window.google.maps.Marker({
           position: { lat: pin.lat, lng: pin.lng },
           map: map,
-          title: pin.summary || pin.town,
+          title: pin.serviceLabel || pin.town,
           icon: {
             path: window.google.maps.SymbolPath.CIRCLE,
             scale: 5,
@@ -615,12 +668,12 @@
           },
         });
         var info = new window.google.maps.InfoWindow();
-        marker.addListener("click", function () {
-          var node = document.createElement("div");
-          node.textContent = pin.summary || "";
-          info.setContent(node);
+        function openInfo() {
+          info.setContent(jobPopup(pin));
           info.open({ map: map, anchor: marker });
-        });
+        }
+        marker.addListener("click", openInfo);
+        marker.addListener("mouseover", openInfo);
         markers.push(marker);
       });
       var placed = (pins || []).concat(jobPins || []);
@@ -638,24 +691,112 @@
       setCount();
     }
 
+    var youMarker = null;
+    var searchFocus = null;
+    var near = document.createElement("form");
+    near.className = "near";
+    near.innerHTML = '<p class="near-title">We\'re in your neighborhood</p><div class="near-row"><input name="q" placeholder="Enter your address" aria-label="Your address" autocomplete="off" enterkeyhint="search" /><button type="submit">Search</button><button type="button" class="clear">Clear</button></div><ul class="suggest" hidden></ul><p class="near-count" aria-live="polite"></p>';
+    root.insertBefore(near, layout);
+    var nearInput = near.querySelector("input");
+    var suggestList = near.querySelector(".suggest");
+    var nearCount = near.querySelector(".near-count");
+    function milesBetween(a, b) {
+      var radius = 3958.7613;
+      var dLat = ((b.lat - a.lat) * Math.PI) / 180;
+      var dLng = ((b.lng - a.lng) * Math.PI) / 180;
+      var lat1 = (a.lat * Math.PI) / 180;
+      var lat2 = (b.lat * Math.PI) / 180;
+      var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      return 2 * radius * Math.asin(Math.min(1, Math.sqrt(h)));
+    }
+    function jobsNear(point) {
+      return jobCache.filter(function (pin) { return milesBetween(point, pin) <= 2; }).length;
+    }
+    function showYou(point) {
+      searchFocus = point;
+      if (youMarker && youMarker.remove) youMarker.remove();
+      if (youMarker && youMarker.setMap) youMarker.setMap(null);
+      var countNear = jobsNear(point);
+      nearCount.textContent = "We've done " + countNear + (countNear === 1 ? " job" : " jobs") + " within 2 miles of you in 2026";
+      var half = 1.4;
+      var dLat = half / 69;
+      var dLng = half / (69 * Math.max(0.2, Math.cos((point.lat * Math.PI) / 180)));
+      if (config.mapProvider === "google" && window.google && map) {
+        youMarker = new window.google.maps.Marker({ position: point, map: map, label: "You", title: "You" });
+        map.fitBounds({ east: point.lng + dLng, west: point.lng - dLng, north: point.lat + dLat, south: point.lat - dLat });
+        return;
+      }
+      if (!window.L || !map) return;
+      var icon = window.L.divIcon({ className: "you-pin", html: "<span>You</span>", iconSize: [42, 22], iconAnchor: [21, 11] });
+      youMarker = window.L.marker([point.lat, point.lng], { icon: icon, zIndexOffset: 800 }).addTo(map);
+      map.fitBounds([[point.lat - dLat, point.lng - dLng], [point.lat + dLat, point.lng + dLng]]);
+    }
+    function clearSearch() {
+      nearInput.value = "";
+      suggestList.hidden = true;
+      suggestList.innerHTML = "";
+      nearCount.textContent = "";
+      searchFocus = null;
+      if (youMarker && youMarker.remove) youMarker.remove();
+      if (youMarker && youMarker.setMap) youMarker.setMap(null);
+      youMarker = null;
+      didFit = false;
+      if (map && window.L && config.mapProvider !== "google") draw(pinCache, jobCache, config.maxZoom || 15);
+    }
+    var suggestTimer = 0;
+    nearInput.addEventListener("input", function () {
+      window.clearTimeout(suggestTimer);
+      var value = nearInput.value.trim();
+      if (value.length < 3) {
+        suggestList.hidden = true;
+        return;
+      }
+      suggestTimer = window.setTimeout(function () {
+        api("/api/public/geocode?suggest=1&q=" + encodeURIComponent(value)).then(function (payload) {
+          suggestList.innerHTML = "";
+          (payload.suggestions || []).forEach(function (item) {
+            var li = document.createElement("li");
+            var button = document.createElement("button");
+            button.type = "button";
+            button.textContent = item.label;
+            button.addEventListener("click", function () {
+              nearInput.value = item.label;
+              suggestList.hidden = true;
+              api("/api/public/geocode?placeId=" + encodeURIComponent(item.placeId)).then(function (point) {
+                if (point && point.lat != null) showYou(point);
+              }).catch(function () { nearCount.textContent = "That address could not be found."; });
+            });
+            li.appendChild(button);
+            suggestList.appendChild(li);
+          });
+          suggestList.hidden = !(payload.suggestions || []).length;
+        }).catch(function () { suggestList.hidden = true; });
+      }, 250);
+    });
+    near.addEventListener("submit", function (event) {
+      event.preventDefault();
+      suggestList.hidden = true;
+      var value = nearInput.value.trim();
+      if (!value) return;
+      api("/api/public/geocode?q=" + encodeURIComponent(value)).then(function (point) {
+        if (point && point.lat != null) showYou(point);
+        else nearCount.textContent = "That address could not be found.";
+      }).catch(function () { nearCount.textContent = "Address search is unavailable."; });
+    });
+    near.querySelector(".clear").addEventListener("click", clearSearch);
+
     function refresh(payload) {
       didFit = false;
-      if (config.jobTypes) payload.jobTypes = config.jobTypes;
-      Array.from(root.children).forEach(function (child) {
-        if (child.classList && child.classList.contains("filters")) child.remove();
-      });
       var stale = layout.querySelector(".empty");
       if (stale) stale.remove();
-      filters(root, payload, state, load, Boolean(lockTown), Boolean(lockService));
-      var bar = root.querySelector(".filters");
-      if (bar) root.insertBefore(bar, layout);
       config.maxZoom = payload.maxZoom || config.maxZoom;
       if (config.mapProvider === "google" && window.google) drawGoogle(payload.pins || [], payload.jobPins || [], config.maxZoom);
       else draw(payload.pins || [], payload.jobPins || [], config.maxZoom);
+      if (searchFocus) showYou(searchFocus);
       if (!(payload.pins || []).length && !(payload.jobPins || []).length) {
         var note = document.createElement("p");
         note.className = "empty";
-        note.textContent = "No published jobs match this filter yet.";
+        note.textContent = "No 2026 jobs are on the map yet.";
         layout.appendChild(note);
       }
     }
@@ -663,7 +804,6 @@
     function load() {
       var query = new URLSearchParams();
       if (state.town) query.set("town", state.town);
-      if (state.service) query.set("service", state.service);
       return api("/api/public/map?" + query.toString()).then(function (payload) {
         refresh(payload);
         return payload;
