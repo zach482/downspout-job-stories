@@ -77,6 +77,13 @@ export function SettingsPanel(props: Props) {
     setMessage("Settings saved. Offset changes apply to every public pin immediately.");
   }
 
+  async function reresolveServices() {
+    setMessage("");
+    const response = await fetch("/api/admin/services/reresolve", { method: "POST" });
+    const body = await response.json();
+    setMessage(response.ok ? `Updated ${body.updated || 0} titles. Skipped ${body.skipped || 0} staff overrides.` : body.error || "Could not re-resolve services.");
+  }
+
   async function syncNow() {
     setMessage("");
     const response = await fetch("/api/admin/sync", { method: "POST" });
@@ -214,6 +221,9 @@ export function SettingsPanel(props: Props) {
           )}
           <button className="primary" type="button" disabled={!props.hcpConfigured || running} onClick={syncNow}>
             {running ? "Syncing…" : "Sync now"}
+          </button>
+          <button className="ghost" type="button" onClick={reresolveServices}>
+            Re-resolve services & titles
           </button>
           <p className="help">
             A representative import of the newest completed jobs that have photos, saved as drafts:{" "}

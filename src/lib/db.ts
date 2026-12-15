@@ -170,6 +170,15 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "photos", "vision_boxes", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "photos", "asset_kind", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "photos", "needs_redownload", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "jobs", "service_override", "INTEGER NOT NULL DEFAULT 0");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS slug_redirects (
+      town_slug TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      target_slug TEXT NOT NULL,
+      PRIMARY KEY (town_slug, slug)
+    );
+  `);
   ensureColumn(db, "jobs", "pair_before_id", "TEXT");
   ensureColumn(db, "jobs", "pair_after_id", "TEXT");
   ensureColumn(db, "jobs", "pair_hero_id", "TEXT");

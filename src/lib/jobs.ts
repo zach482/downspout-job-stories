@@ -5,7 +5,8 @@ import { getSettings } from "./settings";
 import { confirmedReviewsForJobs } from "./google-reviews";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
 import { matchKeysFromCustomer, publicAuthorInitials } from "./review-match";
-import { PROJECT_SERVICES, completedStatus, mapServiceLabels, primaryService, serviceMatches, serviceSlug } from "./services";
+import { guessServiceWithGrok, resolveServiceRules, serviceLabel, titleFromServices, type HubSlug } from "./service-resolve";
+import { PROJECT_SERVICES, completedStatus, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
 import { townByZip } from "./towns";
 import { customerSecrets, parseCoord, type HcpJob } from "./hcp";
@@ -255,9 +256,9 @@ export function mapHcpJob(job: HcpJob): MappedJob | null {
   const zip = normalizeZip(job.address?.zip);
   const hcpJobType = job.job_fields?.job_type?.name?.trim() || null;
   const hcpTags = (job.tags || []).map((tag) => tag.trim()).filter(Boolean);
-  const serviceLabels = mapServiceLabels(hcpJobType, hcpTags);
-  const primary = primaryService(serviceLabels);
-  const title = scrubText(`${primary} in ${town}`, customerSecrets(job)).slice(0, 140) || `${primary} in ${town}`;
+  const resolved = resolveServiceRules([hcpJobType || "", ...hcpTags]);
+  const serviceLabels = resolved.slugs.map(serviceLabel);
+  const title = scrubText(titleFromServices(resolved.slugs, town), customerSecrets(job)).slice(0, 140) || titleFromServices(resolved.slugs, town);
   const description = scrubText(job.description || "", customerSecrets(job)).slice(0, 5000);
   const lat = parseCoord(job.address?.latitude ?? job.address?.lat ?? job.latitude);
   const lng = parseCoord(job.address?.longitude ?? job.address?.lng ?? job.longitude);
@@ -925,6 +926,103 @@ export function storeLineItems(jobId: string, names: string[]): void {
   getDb().prepare(`UPDATE jobs SET line_items = ? WHERE id = ?`).run(JSON.stringify(names.slice(0, 40)), jobId);
 }
 
+function lineItemsOf(raw: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(raw || "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function lookupSlugRedirect(townSlug: string, slug: string): string | null {
+  const row = getDb()
+    .prepare(`SELECT target_slug FROM slug_redirects WHERE town_slug = ? AND slug = ?`)
+    .get(townSlug, slug) as { target_slug: string } | undefined;
+  return row?.target_slug || null;
+}
+
+function rememberSlugRedirect(townSlug: string, from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  getDb()
+    .prepare(
+      `INSERT INTO slug_redirects (town_slug, slug, target_slug) VALUES (?, ?, ?)
+       ON CONFLICT(town_slug, slug) DO UPDATE SET target_slug = excluded.target_slug`,
+    )
+    .run(townSlug, from, to);
+}
+
+export async function reresolveJob(
+  id: string,
+  options?: { grok?: boolean; images?: Buffer[] },
+): Promise<{ updated: boolean; skipped: boolean }> {
+  const row = getDb().prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as (JobRow & { service_override?: number; line_items?: string }) | undefined;
+  if (!row) return { updated: false, skipped: true };
+  if (row.service_override) return { updated: false, skipped: true };
+  const parts = [
+    row.hcp_job_type || "",
+    ...tagsOf(row),
+    ...lineItemsOf(row.line_items),
+    row.summary || "",
+    row.description || "",
+  ];
+  let resolved = resolveServiceRules(parts);
+  if (resolved.ambiguous && options?.grok !== false && process.env.XAI_API_KEY?.trim()) {
+    let images = options?.images;
+    if (!images) {
+      const { readStoredObject } = await import("./storage");
+      const { downscaleForVision } = await import("./composites");
+      const photos = getDb()
+        .prepare(
+          `SELECT storage_key FROM photos WHERE job_id = ? AND COALESCE(asset_kind, '') = '' AND (role IN ('before', 'after') OR suggested_role IN ('before', 'after')) LIMIT 4`,
+        )
+        .all(id) as { storage_key: string }[];
+      images = [];
+      for (const photo of photos) {
+        const file = await readStoredObject(photo.storage_key);
+        if (file?.body.length) images.push(await downscaleForVision(file.body).catch(() => file.body));
+      }
+    }
+    const guess = await guessServiceWithGrok({
+      lines: lineItemsOf(row.line_items),
+      summary: row.summary || row.description || "",
+      images,
+    });
+    if (guess) resolved = { slugs: [guess.slug, ...resolved.slugs.filter((slug) => slug !== guess.slug)], ambiguous: false };
+  }
+  const slugs = resolved.slugs;
+  const title = titleFromServices(slugs, row.town).slice(0, 140);
+  const labels = slugs.map((slug: HubSlug) => serviceLabel(slug));
+  const now = new Date().toISOString();
+  let slug = row.slug;
+  if (row.status !== "published") {
+    const next = uniqueSlug(slugify(title), row.id);
+    if (next !== row.slug) {
+      rememberSlugRedirect(row.town_slug, row.slug, next);
+      slug = next;
+    }
+  }
+  const same =
+    row.title === title && JSON.stringify(labelsOf(row)) === JSON.stringify(labels) && slug === row.slug;
+  if (same) return { updated: false, skipped: false };
+  getDb()
+    .prepare(`UPDATE jobs SET title = ?, service_labels = ?, slug = ?, updated_at = ? WHERE id = ?`)
+    .run(title, JSON.stringify(labels), slug, now, id);
+  return { updated: true, skipped: false };
+}
+
+export async function reresolveAllServices(): Promise<{ updated: number; skipped: number }> {
+  const rows = getDb().prepare(`SELECT id FROM jobs`).all() as { id: string }[];
+  let updated = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    const result = await reresolveJob(row.id);
+    if (result.skipped) skipped += 1;
+    else if (result.updated) updated += 1;
+  }
+  return { updated, skipped };
+}
+
 export function addPhoto(input: {
   jobId: string;
   storageKey: string;
@@ -1053,10 +1151,13 @@ export function updateAdminJob(id: string, input: AdminUpdate, base: string): Ad
   const showcase = input.isShowcase === undefined ? existing.is_showcase : input.isShowcase ? 1 : 0;
   const now = new Date().toISOString();
 
+  const previousLabels = JSON.stringify(labelsOf(existing));
+  const nextLabels = JSON.stringify(serviceLabels);
+  const override = nextLabels !== previousLabels ? 1 : Number((existing as JobRow & { service_override?: number }).service_override || 0);
   db.prepare(
     `UPDATE jobs SET title = ?, description = ?, neighborhood = ?, service_labels = ?, pin_mode = ?,
-      status = ?, is_showcase = ?, curated = 1, updated_at = ? WHERE id = ?`,
-  ).run(title, description, neighborhood, JSON.stringify(serviceLabels), pinMode, status, showcase, now, id);
+      status = ?, is_showcase = ?, curated = 1, service_override = ?, updated_at = ? WHERE id = ?`,
+  ).run(title, description, neighborhood, nextLabels, pinMode, status, showcase, override, now, id);
 
   if (input.photos) {
     const current = loadPhotos([id]).get(id) || [];
@@ -1281,5 +1382,6 @@ export function publishedServices(): { slug: string; label: string; count: numbe
   }
   return [...counts.entries()]
     .map(([slug, value]) => ({ slug, label: value.label, count: value.count }))
+    .filter((item) => PROJECT_SERVICES.some((service) => service.slug === item.slug || service.matches.includes(item.slug)))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }

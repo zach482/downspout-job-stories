@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ContactActions } from "@/components/contact-actions";
 import { Gallery } from "@/components/gallery";
 import { JobCard } from "@/components/job-card";
 import { JobPinMap } from "@/components/job-pin-map";
 import { JsonLd } from "@/components/json-ld";
 import { canonicalBase } from "@/lib/http";
-import { getPublishedJob, getPublishedPin, relatedJobs } from "@/lib/jobs";
+import { getPublishedJob, getPublishedPin, lookupSlugRedirect, relatedJobs } from "@/lib/jobs";
 import { phoneE164 } from "@/lib/phone";
 import { localBusiness } from "@/lib/schema";
 import { ensureReady } from "@/lib/ready";
@@ -36,7 +36,11 @@ export default async function JobPage({ params }: { params: Promise<{ town: stri
   const { town, job: jobSlug } = await params;
   const base = canonicalBase();
   const story = getPublishedJob(town, jobSlug, base);
-  if (!story) notFound();
+  if (!story) {
+    const target = lookupSlugRedirect(town, jobSlug);
+    if (target) redirect(`/jobs/${town}/${target}`);
+    notFound();
+  }
   const pin = getPublishedPin(town, jobSlug);
   const settings = getSettings();
   const related = relatedJobs(story.townSlug, story.id, base, 3);
