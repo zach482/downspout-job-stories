@@ -8,6 +8,7 @@ import { googleConnected, googleOauthConfigured } from "@/lib/google-reviews";
 import { getSettings } from "@/lib/settings";
 import { ensureReady } from "@/lib/ready";
 import { latestSyncRun, syncInProgress } from "@/lib/sync";
+import { visionSpendUsd, XAI_SPEND_CAP_USD } from "@/lib/vision-budget";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,7 @@ export default async function SettingsPage() {
   const appUrl = host ? `${proto}://${host}` : canonicalBase();
   const settings = getSettings();
   const disk = diskUsage();
+  const visionSpend = visionSpendUsd();
   const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
   return (
     <>
@@ -29,7 +31,9 @@ export default async function SettingsPage() {
         Settings
       </h1>
       <p className="help">
-        Disk {mb(disk.usedBytes)} used, {mb(disk.freeBytes)} free on {disk.path}. Photo downloads pause under 1 GB free.
+        Disk {mb(disk.usedBytes)} used, {mb(disk.freeBytes)} free on {disk.path}. Photo downloads pause under 1 GB free. xAI
+        vision ${visionSpend.toFixed(2)} of ${XAI_SPEND_CAP_USD.toFixed(2)}
+        {visionSpend >= XAI_SPEND_CAP_USD ? ". Budget reached, so new vision calls are skipped." : "."}
       </p>
       <SettingsPanel
         settings={settings}
@@ -48,6 +52,8 @@ export default async function SettingsPage() {
         services={PROJECT_SERVICES.map(({ slug, label }) => ({ slug, label }))}
         counts={statusCounts()}
         businessAddress={settings.address}
+        visionSpendUsd={visionSpend}
+        visionCapUsd={XAI_SPEND_CAP_USD}
       />
     </>
   );

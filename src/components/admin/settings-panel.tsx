@@ -39,6 +39,8 @@ type Props = {
   towns: { slug: string; name: string }[];
   services: { slug: string; label: string }[];
   counts: { draft: number; published: number; hidden: number };
+  visionSpendUsd: number;
+  visionCapUsd: number;
 };
 
 export function SettingsPanel(props: Props) {
@@ -251,6 +253,12 @@ export function SettingsPanel(props: Props) {
           </p>
           <p className="help">
             Maps: {props.googleMapsConfigured ? "Google Maps key is set, so widgets use Google." : "Widgets use Leaflet and OpenStreetMap."}
+          </p>
+        </div>
+        <div className="side-card">
+          <h2>xAI vision</h2>
+          <p className="help">
+            ${props.visionSpendUsd.toFixed(2)} of ${props.visionCapUsd.toFixed(2)} spent since the map deploy. The cap covers pin previews, story photos, and admin vision. At the cap, sync keeps going and skips images.
           </p>
         </div>
         <div className="side-card">

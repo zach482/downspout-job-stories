@@ -1,3 +1,5 @@
+import { chargeVisionUsd, visionCallAllowed } from "./vision-budget";
+
 export type SummaryInput = {
   title: string;
   town: string;
@@ -45,7 +47,7 @@ function resultFor(service: string): string {
 
 export async function generateSummary(input: SummaryInput): Promise<{ text: string; model: "template" | "grok" }> {
   const key = process.env.XAI_API_KEY?.trim();
-  if (!key) return { text: templateSummary(input), model: "template" };
+  if (!key || !visionCallAllowed(0.004)) return { text: templateSummary(input), model: "template" };
   const model = process.env.XAI_MODEL?.trim() || "grok-3";
   const response = await fetch("https://api.x.ai/v1/chat/completions", {
     method: "POST",
@@ -64,6 +66,7 @@ export async function generateSummary(input: SummaryInput): Promise<{ text: stri
     }),
   });
   if (!response.ok) return { text: templateSummary(input), model: "template" };
+  chargeVisionUsd(0.004);
   const data = (await response.json()) as { choices?: { message?: { content?: string } }[] };
   const text = data.choices?.[0]?.message?.content?.trim();
   if (!text) return { text: templateSummary(input), model: "template" };

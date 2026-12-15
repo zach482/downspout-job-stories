@@ -8,7 +8,7 @@ import type { HcpClient, HcpJob } from "../src/lib/hcp";
 import { listJobPins, recordJobPin } from "../src/lib/job-pins";
 import { backfillPinPreviews, pairAccepted } from "../src/lib/pin-previews";
 import { GET as geocode } from "../src/app/api/public/geocode/route";
-import { locateVisitor } from "../src/lib/visitor-geocode";
+import { locateVisitor, suggestAddresses } from "../src/lib/visitor-geocode";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-preview-"));
 
@@ -52,7 +52,6 @@ describe("pin hover previews and visitor search", () => {
     };
     const first = await backfillPinPreviews(client, {
       limit: 1,
-      capUsd: 20,
       caller: async ({ images }) => {
         calls.push(images.length);
         return {
@@ -74,8 +73,10 @@ describe("pin hover previews and visitor search", () => {
     expect(pin?.beforeAfterUrl).toMatch(/^https:\/\/jobs\.example\/api\/media\/pin\/[0-9a-f]{16}$/);
     const stories = getDb().prepare(`SELECT COUNT(*) AS c FROM jobs`).get() as { c: number };
     expect(stories.c).toBe(0);
+    getDb()
+      .prepare(`INSERT INTO settings (key, value) VALUES ('xai_spend_usd', '20') ON CONFLICT(key) DO UPDATE SET value = '20'`)
+      .run();
     const second = await backfillPinPreviews(client, {
-      capUsd: 0.0000001,
       caller: async () => {
         throw new Error("should not spend past the cap");
       },
@@ -89,13 +90,34 @@ describe("pin hover previews and visitor search", () => {
     const missing = await geocode(new Request("http://localhost/api/public/geocode?q=18%20Secret%20Lane"));
     expect(missing.status).toBe(503);
     process.env.GOOGLE_PLACES_API_KEY = "test";
+    const seen: { url: string; mask?: string; method?: string }[] = [];
+    const errors: string[] = [];
+    const errorSpy = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    };
     const original = global.fetch;
-    global.fetch = (async () =>
-      new Response(JSON.stringify({ results: [{ geometry: { location: { lat: 41.7, lng: -71.4 } } }] }), { status: 200 })) as typeof fetch;
+    global.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      seen.push({ url: String(url), mask: headers?.["X-Goog-FieldMask"], method: init?.method });
+      if (String(url).includes("autocomplete")) {
+        return new Response(JSON.stringify({ error: { status: "REQUEST_DENIED", message: "legacy autocomplete is disabled" } }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ places: [{ location: { latitude: 41.7, longitude: -71.4 } }] }), { status: 200 });
+    }) as typeof fetch;
     const point = await locateVisitor({ query: "18 Secret Lane, Warwick RI" }, global.fetch);
+    const denied = await suggestAddresses("18 Secret Lane", global.fetch);
+    console.error = errorSpy;
     global.fetch = original;
     delete process.env.GOOGLE_PLACES_API_KEY;
     expect(point).toEqual({ lat: 41.7, lng: -71.4 });
+    expect(seen.some((call) => call.url === "https://places.googleapis.com/v1/places:searchText" && call.mask === "places.location" && call.method === "POST")).toBe(true);
+    expect(seen.some((call) => call.url.includes("maps.googleapis.com"))).toBe(false);
+    expect(denied).toEqual([]);
+    expect(errors.join(" ")).toContain("REQUEST_DENIED");
+    expect(errors.join(" ")).toContain("legacy autocomplete is disabled");
+    expect(errors.join(" ")).not.toContain("18 Secret Lane");
+    expect(errors.join(" ")).not.toContain("test");
     getDb().pragma("wal_checkpoint(TRUNCATE)");
     const raw = fs.readFileSync(path.join(dir, "app.db"));
     expect(raw.includes(Buffer.from("18 Secret Lane"))).toBe(false);
