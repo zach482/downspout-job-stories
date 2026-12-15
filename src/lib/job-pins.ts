@@ -1,15 +1,16 @@
 import crypto from "crypto";
 import { getDb } from "./db";
 import { appSecret } from "./constants";
-import { lineItemNames, type HcpClient, type HcpJob } from "./hcp";
+import { lineItemNames, parseCoord, type HcpClient, type HcpJob } from "./hcp";
 import { round6 } from "./privacy";
 import { resolveServiceRules, serviceLabel, type HubSlug } from "./service-resolve";
 import { completedStatus, serviceMatches } from "./services";
 import { townByZip, townCenter } from "./towns";
 import { normalizeState, normalizeZip, slugify } from "./text";
 
-const MIN_MILES = 0.3;
-const MAX_MILES = 1;
+const PIN_YEAR = 2026;
+const MIN_MILES = 0.15;
+const MAX_MILES = 0.3;
 const FEET_PER_MILE = 5280;
 const FEET_PER_DEG_LAT = 364488;
 const MAX_PIN_PAGES = 80;
@@ -31,25 +32,30 @@ const TRADE = new Set<string>([
   "christmas-light-takedown",
 ]);
 
-export type JobPinGroup = {
-  town: string;
-  state: string;
+export type PublicJobPin = {
+  id: string;
   lat: number;
   lng: number;
-  total: number;
-  services: { slug: string; label: string; count: number }[];
-  recent: string;
-  summary: string;
+  town: string;
+  state: string;
+  service: string;
+  serviceLabel: string;
+  month: string;
+  beforeAfterUrl: string | null;
+  storyUrl: string | null;
 };
 
 type StoredPin = {
   pinKey: string;
+  hcpJobId: string;
   completedMonth: string;
   town: string;
   townSlug: string;
   state: string;
   zip: string;
-  services: HubSlug[];
+  service: HubSlug;
+  lat: number;
+  lng: number;
 };
 
 export function pinKey(hcpJobId: string): string {
@@ -61,6 +67,17 @@ function monthKey(iso: string | null | undefined): string {
   if (!Number.isFinite(time)) return "";
   const date = new Date(time);
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+export function calendarYear(iso: string | null | undefined, timeZone = "America/New_York"): number | null {
+  const time = Date.parse(iso || "");
+  if (!Number.isFinite(time)) return null;
+  const year = Number(new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric" }).format(new Date(time)));
+  return Number.isFinite(year) ? year : null;
+}
+
+export function pinWhen(job: HcpJob): string {
+  return job.work_timestamps?.completed_at || job.schedule?.scheduled_end || job.schedule?.scheduled_start || "";
 }
 
 export function monthLabel(ym: string): string {
@@ -76,19 +93,22 @@ function embeddedLines(job: HcpJob): string[] {
   return lineItemNames({ line_items: extra.line_items });
 }
 
+export type PinDraft =
+  | { ok: true; pin: Omit<StoredPin, "lat" | "lng">; source: { lat: number; lng: number } | null }
+  | { ok: false; reason: "not-completed" | "not-year" | "no-town" | "no-service" };
+
 /**
  * Keyword resolution only. Never calls Grok.
- * Street coordinates on the job are ignored; placement is the town centroid.
+ * The draft does not keep the street, customer, or the raw coordinate for the public payload.
  */
-export function jobPinDraft(
-  job: HcpJob,
-  lineItems: string[] = [],
-): { ok: true; pin: StoredPin } | { ok: false; reason: "not-completed" | "no-town" | "no-service" } {
+export function jobPinDraft(job: HcpJob, lineItems: string[] = []): PinDraft {
   if (!job?.id) return { ok: false, reason: "not-completed" };
   const status = (job.work_status || "").toLowerCase();
   if (/cancel|unschedul/.test(status) || !completedStatus(job.work_status)) {
     return { ok: false, reason: "not-completed" };
   }
+  const when = pinWhen(job);
+  if (calendarYear(when) !== PIN_YEAR) return { ok: false, reason: "not-year" };
   const zip = normalizeZip(job.address?.zip);
   const fromZip = zip ? townByZip(zip) : null;
   const town = (job.address?.city || "").trim() || fromZip?.name || "";
@@ -100,35 +120,62 @@ export function jobPinDraft(
     lineItems: [...embeddedLines(job), ...lineItems],
     summary: job.description || "",
   });
-  const services = resolved.slugs.filter((slug): slug is HubSlug => TRADE.has(slug));
-  if (!services.length) return { ok: false, reason: "no-service" };
-  const completed = job.work_timestamps?.completed_at || job.schedule?.scheduled_end || job.updated_at || "";
+  const service = resolved.slugs.find((slug): slug is HubSlug => TRADE.has(slug));
+  if (!service) return { ok: false, reason: "no-service" };
+  const lat = parseCoord(job.address?.latitude ?? job.address?.lat ?? job.latitude);
+  const lng = parseCoord(job.address?.longitude ?? job.address?.lng ?? job.longitude);
+  const source = lat != null && lng != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
   return {
     ok: true,
+    source,
     pin: {
       pinKey: pinKey(job.id),
-      completedMonth: monthKey(completed),
+      hcpJobId: job.id,
+      completedMonth: monthKey(when),
       town,
       townSlug: slugify(town),
       state,
       zip,
-      services,
+      service,
     },
   };
 }
 
-/** Deterministic point around a town centroid, between 0.3 and 1 mile. Never a street geocode. */
-export function jitterTown(town: string, state: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
-  const key = `job-pin:${state}:${slugify(town)}`;
-  const mac = crypto.createHmac("sha256", salt).update(key).digest();
+const METERS_TO_FEET = 3.280839895013123;
+
+function hmacOffset(seed: string, minFeet: number, maxFeet: number, salt: string): { angle: number; feet: number } {
+  const mac = crypto.createHmac("sha256", salt).update(seed).digest();
   const angle = (mac.readUInt32BE(0) / 0xffffffff) * Math.PI * 2;
   const spread = mac.readUInt32BE(4) / 0xffffffff;
-  const feet = (MIN_MILES + spread * (MAX_MILES - MIN_MILES)) * FEET_PER_MILE;
+  return { angle, feet: minFeet + spread * (maxFeet - minFeet) };
+}
+
+function shift(lat: number, lng: number, angle: number, feet: number, direction: 1 | -1): { lat: number; lng: number } {
   const dLat = (feet * Math.cos(angle)) / FEET_PER_DEG_LAT;
-  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const nextLat = direction === 1 ? lat : lat + direction * dLat;
+  const cosLat = Math.cos((nextLat * Math.PI) / 180);
   const feetPerDegLng = FEET_PER_DEG_LAT * Math.max(0.2, Math.abs(cosLat));
   const dLng = (feet * Math.sin(angle)) / feetPerDegLng;
-  return { lat: round6(lat + dLat), lng: round6(lng + dLng) };
+  return { lat: lat + direction * dLat, lng: lng + direction * dLng };
+}
+
+/** Deterministic offset of 0.15–0.3 miles. The seed is an HMAC of the job id, not the address. */
+export function jitterJob(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
+  const { angle, feet } = hmacOffset(`job-pin:${jobId}`, MIN_MILES * FEET_PER_MILE, MAX_MILES * FEET_PER_MILE, salt);
+  const moved = shift(lat, lng, angle, feet, 1);
+  return { lat: round6(moved.lat), lng: round6(moved.lng) };
+}
+
+/** A second offset, 150–300 m, so the website can plot the same jobs without reusing jobPins. */
+export function jitterNearby(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
+  const { angle, feet } = hmacOffset(`nearby-pin:${jobId}`, 150 * METERS_TO_FEET, 300 * METERS_TO_FEET, salt);
+  const moved = shift(lat, lng, angle, feet, 1);
+  return { lat: round6(moved.lat), lng: round6(moved.lng) };
+}
+
+function homeFromJobPin(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
+  const { angle, feet } = hmacOffset(`job-pin:${jobId}`, MIN_MILES * FEET_PER_MILE, MAX_MILES * FEET_PER_MILE, salt);
+  return shift(lat, lng, angle, feet, -1);
 }
 
 export function bundledCentroid(town: string, state: string, zip: string): { lat: number; lng: number } | null {
@@ -153,6 +200,22 @@ const PLACE_TYPES = new Set([
   "political",
   "colloquial_area",
 ]);
+
+export function pointFromGeocode(data: unknown): { lat: number; lng: number } | null {
+  const results = data && typeof data === "object" && Array.isArray((data as { results?: unknown }).results)
+    ? ((data as { results: unknown[] }).results)
+    : [];
+  for (const result of results) {
+    if (!result || typeof result !== "object") continue;
+    const location = (result as { geometry?: { location?: { lat?: unknown; lng?: unknown } } }).geometry?.location;
+    const lat = Number(location?.lat);
+    const lng = Number(location?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    if (Math.abs(lat) < 0.01 && Math.abs(lng) < 0.01) continue;
+    return { lat, lng };
+  }
+  return null;
+}
 
 export function centroidFromGeocode(data: unknown): { lat: number; lng: number } | null {
   const results = data && typeof data === "object" && Array.isArray((data as { results?: unknown }).results)
@@ -215,30 +278,84 @@ export async function centroidFor(
   return point;
 }
 
+function addressHash(parts: string[]): string {
+  return crypto.createHash("sha256").update(parts.join("|").toLowerCase()).digest("hex");
+}
+
+async function geocodeHouse(
+  job: HcpJob,
+  town: string,
+  state: string,
+  zip: string,
+  fetcher: typeof fetch,
+): Promise<{ lat: number; lng: number } | null> {
+  const street = (job.address?.street || "").trim();
+  if (!street) return null;
+  const key = process.env.GOOGLE_PLACES_API_KEY?.trim();
+  const hash = addressHash([street, job.address?.street_line_2 || "", town, state, zip]);
+  const cached = getDb().prepare(`SELECT lat, lng FROM address_geocodes WHERE address_hash = ?`).get(hash) as
+    | { lat: number; lng: number }
+    | undefined;
+  if (cached) return cached;
+  if (!key) return null;
+  const address = [street, town, state, zip].filter(Boolean).join(", ");
+  const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&components=${encodeURIComponent("country:US")}&key=${encodeURIComponent(key)}`;
+  const response = await fetcher(url).catch(() => null);
+  if (!response?.ok) return null;
+  const point = pointFromGeocode(await response.json());
+  if (!point) return null;
+  getDb().prepare(`INSERT INTO address_geocodes (address_hash, lat, lng) VALUES (?, ?, ?) ON CONFLICT(address_hash) DO NOTHING`).run(hash, point.lat, point.lng);
+  return point;
+}
+
 function writePin(pin: StoredPin): void {
   getDb()
     .prepare(
-      `INSERT INTO job_pins (pin_key, completed_month, town, town_slug, state, zip, services, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO job_pins (pin_key, hcp_job_id, completed_month, town, town_slug, state, zip, services, service, lat, lng, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(pin_key) DO UPDATE SET
+         hcp_job_id = excluded.hcp_job_id,
          completed_month = excluded.completed_month,
          town = excluded.town,
          town_slug = excluded.town_slug,
          state = excluded.state,
          zip = excluded.zip,
          services = excluded.services,
+         service = excluded.service,
+         lat = excluded.lat,
+         lng = excluded.lng,
          updated_at = excluded.updated_at`,
     )
-    .run(pin.pinKey, pin.completedMonth, pin.town, pin.townSlug, pin.state, pin.zip, JSON.stringify(pin.services), new Date().toISOString());
+    .run(
+      pin.pinKey,
+      pin.hcpJobId,
+      pin.completedMonth,
+      pin.town,
+      pin.townSlug,
+      pin.state,
+      pin.zip,
+      JSON.stringify([pin.service]),
+      pin.service,
+      pin.lat,
+      pin.lng,
+      new Date().toISOString(),
+    );
 }
 
-export function recordJobPin(job: HcpJob, lineItems: string[] = []): boolean {
+export async function recordJobPin(job: HcpJob, lineItems: string[] = [], fetcher: typeof fetch = fetch): Promise<boolean> {
   const draft = jobPinDraft(job, lineItems);
   if (!draft.ok) {
     if (job.id) deleteJobPinByHcpId(job.id);
     return false;
   }
-  writePin(draft.pin);
+  let source = draft.source;
+  if (!source) source = await geocodeHouse(job, draft.pin.town, draft.pin.state, draft.pin.zip, fetcher);
+  if (!source) {
+    source = bundledCentroid(draft.pin.town, draft.pin.state, draft.pin.zip) || (await centroidFor(draft.pin.town, draft.pin.state, draft.pin.zip, fetcher));
+  }
+  if (!source) return false;
+  const point = jitterJob(draft.pin.hcpJobId, source.lat, source.lng);
+  writePin({ ...draft.pin, lat: point.lat, lng: point.lng });
   return true;
 }
 
@@ -311,10 +428,11 @@ export async function syncJobPins(
         maxUpdatedMs = updatedMs;
         maxUpdated = job.updated_at;
       }
+      let lines: string[] = [];
       let draft = jobPinDraft(job);
       if (!draft.ok && draft.reason === "no-service" && client.getLineItems && job.id) {
         lineLookups += 1;
-        const lines = await client.getLineItems(job.id).catch(() => [] as string[]);
+        lines = await client.getLineItems(job.id).catch(() => [] as string[]);
         draft = jobPinDraft(job, lines);
       }
       if (!draft.ok) {
@@ -322,8 +440,11 @@ export async function syncJobPins(
         skipped += 1;
         continue;
       }
-      writePin(draft.pin);
-      await centroidFor(draft.pin.town, draft.pin.state, draft.pin.zip, fetcher).catch(() => null);
+      const saved = await recordJobPin(job, lines, fetcher);
+      if (!saved) {
+        skipped += 1;
+        continue;
+      }
       kept += 1;
     }
     page += 1;
@@ -335,75 +456,125 @@ export async function syncJobPins(
   if (full) {
     getDb().prepare(`DELETE FROM job_pins WHERE updated_at < ?`).run(started);
   }
+  getDb().prepare(`DELETE FROM job_pins WHERE completed_month NOT LIKE '2026-%'`).run();
   if (maxUpdated) putSetting(CURSOR_KEY, maxUpdated);
   return { seen, kept, skipped, pages: pagesFetched, lineLookups, full };
 }
 
-type PinRow = {
+export type NearbyPin = {
+  lat: number;
+  lng: number;
+  services: string[];
+  year: number;
+};
+
+export function publicPinId(pinKey: string): string {
+  return pinKey.slice(0, 16);
+}
+
+function serviceLabels(raw: string, fallback: string): string[] {
+  let slugs: string[] = [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) slugs = parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    slugs = [];
+  }
+  if (!slugs.length && fallback) slugs = [fallback];
+  const labels: string[] = [];
+  for (const slug of slugs) {
+    if (!TRADE.has(slug)) continue;
+    const label = serviceLabel(slug);
+    if (!labels.includes(label)) labels.push(label);
+  }
+  return labels;
+}
+
+type PinListRow = {
+  pin_key: string;
+  lat: number | null;
+  lng: number | null;
   town: string;
   town_slug: string;
   state: string;
-  zip: string;
-  services: string;
+  service: string;
   completed_month: string;
+  preview_key: string;
+  story_path: string;
 };
 
-function servicesOf(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && TRADE.has(item)) : [];
-  } catch {
-    return [];
-  }
-}
-
-function summaryFor(town: string, total: number, services: { label: string; count: number }[]): string {
-  const breakdown = services.map((service) => `${service.label} ${service.count}`).join(", ");
-  const lead = `${total} ${total === 1 ? "job" : "jobs"} in ${town}`;
-  return breakdown ? `${lead}: ${breakdown}` : lead;
-}
-
-export function listJobPinGroups(options?: { town?: string; service?: string }): JobPinGroup[] {
-  const rows = getDb().prepare(`SELECT town, town_slug, state, zip, services, completed_month FROM job_pins`).all() as PinRow[];
+export function listJobPins(options?: { base?: string; town?: string; service?: string }): PublicJobPin[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT job_pins.pin_key, job_pins.lat, job_pins.lng, job_pins.town, job_pins.town_slug, job_pins.state,
+              job_pins.service, job_pins.completed_month,
+              COALESCE(job_pins.preview_key, '') AS preview_key,
+              CASE WHEN jobs.status = 'published' THEN '/jobs/' || jobs.town_slug || '/' || jobs.slug ELSE '' END AS story_path
+       FROM job_pins
+       LEFT JOIN jobs ON jobs.hcp_job_id = job_pins.hcp_job_id
+       WHERE job_pins.completed_month LIKE '2026-%' AND job_pins.lat IS NOT NULL AND job_pins.lng IS NOT NULL`,
+    )
+    .all() as PinListRow[];
   const needle = options?.town?.trim().toLowerCase() || "";
-  const groups = new Map<
-    string,
-    { town: string; state: string; zip: string; total: number; counts: Map<string, number>; recent: string }
-  >();
+  const base = (options?.base || "").replace(/\/$/, "");
+  const pins: PublicJobPin[] = [];
   for (const row of rows) {
     if (needle) {
       const slug = slugify(needle);
       if (row.town_slug !== slug && row.town.toLowerCase() !== needle && row.town_slug !== needle) continue;
     }
-    const slugs = servicesOf(row.services).filter((slug) => serviceMatches([serviceLabel(slug)], options?.service));
-    if (options?.service && !slugs.length) continue;
-    const shown = options?.service ? slugs : servicesOf(row.services);
-    const key = `${row.state}:${row.town_slug}`;
-    const group = groups.get(key) || { town: row.town, state: row.state, zip: row.zip, total: 0, counts: new Map(), recent: "" };
-    group.total += 1;
-    if (row.completed_month > group.recent) group.recent = row.completed_month;
-    for (const slug of shown) group.counts.set(slug, (group.counts.get(slug) || 0) + 1);
-    groups.set(key, group);
-  }
-  const pins: JobPinGroup[] = [];
-  for (const group of groups.values()) {
-    const centroid = bundledCentroid(group.town, group.state, group.zip) || cachedCentroid(slugify(group.town), group.state);
-    if (!centroid) continue;
-    const point = jitterTown(group.town, group.state, centroid.lat, centroid.lng);
-    const services = [...group.counts.entries()]
-      .map(([slug, count]) => ({ slug, label: serviceLabel(slug), count }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    if (!TRADE.has(row.service)) continue;
+    if (options?.service && !serviceMatches([serviceLabel(row.service)], options.service)) continue;
+    const id = publicPinId(row.pin_key);
     pins.push({
-      town: group.town,
-      state: group.state,
-      lat: point.lat,
-      lng: point.lng,
-      total: group.total,
-      services,
-      recent: monthLabel(group.recent),
-      summary: summaryFor(group.town, group.total, services),
+      id,
+      lat: row.lat as number,
+      lng: row.lng as number,
+      town: row.town,
+      state: row.state,
+      service: row.service,
+      serviceLabel: serviceLabel(row.service),
+      month: monthLabel(row.completed_month),
+      beforeAfterUrl: row.preview_key ? `${base}/api/media/pin/${id}` : null,
+      storyUrl: row.story_path ? `${base}${row.story_path}` : null,
     });
   }
-  pins.sort((a, b) => b.total - a.total || a.town.localeCompare(b.town));
+  pins.sort((a, b) => a.town.localeCompare(b.town) || a.id.localeCompare(b.id));
+  return pins;
+}
+
+export function listNearbyPins(options?: { town?: string; service?: string }): NearbyPin[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT hcp_job_id, lat, lng, town, town_slug, service, services, completed_month
+       FROM job_pins
+       WHERE completed_month LIKE '2026-%' AND lat IS NOT NULL AND lng IS NOT NULL AND hcp_job_id != ''`,
+    )
+    .all() as {
+      hcp_job_id: string;
+      lat: number;
+      lng: number;
+      town: string;
+      town_slug: string;
+      service: string;
+      services: string;
+      completed_month: string;
+    }[];
+  const needle = options?.town?.trim().toLowerCase() || "";
+  const pins: NearbyPin[] = [];
+  for (const row of rows) {
+    if (needle) {
+      const slug = slugify(needle);
+      if (row.town_slug !== slug && row.town.toLowerCase() !== needle && row.town_slug !== needle) continue;
+    }
+    const labels = serviceLabels(row.services, row.service);
+    if (!labels.length) continue;
+    if (options?.service && !serviceMatches(labels, options.service)) continue;
+    const year = Number(row.completed_month.slice(0, 4));
+    const home = homeFromJobPin(row.hcp_job_id, row.lat, row.lng);
+    const point = jitterNearby(row.hcp_job_id, home.lat, home.lng);
+    pins.push({ lat: point.lat, lng: point.lng, services: labels, year });
+  }
+  pins.sort((a, b) => a.lat - b.lat || a.lng - b.lng);
   return pins;
 }

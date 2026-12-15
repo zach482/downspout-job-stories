@@ -26,6 +26,7 @@ import {
   upsertMappedJob,
 } from "./jobs";
 import { deleteJobPinByHcpId, recordJobPin, syncJobPins } from "./job-pins";
+import { backfillPinPreviews } from "./pin-previews";
 import { downscaleForVision } from "./composites";
 import { classifyAndPair, rebuildComposites, selectStoryPhotos } from "./pairing";
 import { classifyJobPhotos, estimateVisionCostUsd, visionModel } from "./vision";
@@ -413,7 +414,7 @@ export async function ingestHcpJob(
       console.error(`Skipped line items for ${job.id}: ${error instanceof Error ? error.message : "request failed"}`);
     }
   }
-  if (saved.id && mapped.completed) recordJobPin(job, lineNames);
+  if (saved.id && mapped.completed) await recordJobPin(job, lineNames);
   return { id: saved.id, created: saved.created, status: saved.status, photosSaved };
 }
 
@@ -465,6 +466,9 @@ export async function runBackfill(
   if (!sampleLimit) {
     await syncJobPins(client).catch((error: unknown) => {
       console.error(`Job pin sync failed: ${error instanceof Error ? error.message : "request failed"}`);
+    });
+    await backfillPinPreviews(client).catch((error: unknown) => {
+      console.error(`Pin preview sync failed: ${error instanceof Error ? error.message : "request failed"}`);
     });
   }
   try {
@@ -583,7 +587,7 @@ export async function handleWebhook(
     const result = await ingestHcpJob(job, { download: client.download, downloadFile: client.downloadFile, source: "hcp" });
     if (client.getLineItems) {
       const lines = await client.getLineItems(jobId).catch(() => [] as string[]);
-      recordJobPin(job, lines);
+      await recordJobPin(job, lines);
     }
     return { status: 200, body: { ok: true, id: result.id, jobStatus: result.status, photosSaved: result.photosSaved } };
   } catch (error) {
