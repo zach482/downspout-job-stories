@@ -135,21 +135,96 @@ export function unwrapJobList(data: unknown): { jobs: HcpJob[]; page: number; to
   return { jobs, page, totalPages };
 }
 
-async function hcpGet(path: string, params: URLSearchParams): Promise<unknown> {
+const HCP_MAX_RETRIES = 6;
+
+let throttleNextAt = 0;
+
+export function resetHcpSchedule(): void {
+  throttleNextAt = 0;
+}
+
+export function perJobGapMs(): number {
+  const raw = Number(process.env.HCP_MIN_INTERVAL_MS);
+  if (Number.isFinite(raw) && raw >= 0) return raw;
+  return 500;
+}
+
+/** Wait so per-job calls stay at about 2 per second. */
+export function throttleWaitMs(now: number, nextSlot: number, gapMs = perJobGapMs()): { wait: number; nextSlot: number } {
+  const wait = Math.max(0, nextSlot - now);
+  return { wait, nextSlot: Math.max(now, nextSlot) + gapMs };
+}
+
+/**
+ * Delay before another try. Retry-After wins. Otherwise 2s, 4s, 8s… capped at 60s, with jitter.
+ * `attempt` is 1 for the first retry.
+ */
+export function rateLimitDelayMs(attempt: number, retryAfter: string | null, now = Date.now(), random = 0.5): number {
+  const header = (retryAfter || "").trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(60_000, Math.round(seconds * 1000));
+    const when = Date.parse(header);
+    if (Number.isFinite(when)) return Math.min(60_000, Math.max(0, when - now));
+  }
+  const base = Math.min(60_000, 2_000 * 2 ** Math.max(0, attempt - 1));
+  const jitter = base * 0.2 * (Math.min(1, Math.max(0, random)) * 2 - 1);
+  return Math.max(0, Math.round(Math.min(60_000, base + jitter)));
+}
+
+function perJobPath(path: string): boolean {
+  return /^\/jobs\/[^/]+/.test(path);
+}
+
+export async function fetchHcp(
+  path: string,
+  params: URLSearchParams,
+  options?: {
+    fetchImpl?: typeof fetch;
+    sleep?: (ms: number) => Promise<void>;
+    random?: () => number;
+    now?: () => number;
+  },
+): Promise<unknown> {
   const key = process.env.HOUSECALL_PRO_API_KEY;
   if (!key) throw new Error("HOUSECALL_PRO_API_KEY is not set");
+  const fetchImpl = options?.fetchImpl || fetch;
+  const sleep = options?.sleep || ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const random = options?.random || Math.random;
+  const now = options?.now || Date.now;
   const url = new URL(path, HCP_BASE);
   url.search = params.toString();
-  const response = await fetch(url, {
-    headers: {
-      Authorization: `Token ${key}`,
-      Accept: "application/json",
-    },
-  });
-  if (!response.ok) {
-    throw new Error(`Housecall Pro request failed (${response.status})`);
+  const throttle = perJobPath(path);
+  for (let attempt = 0; attempt <= HCP_MAX_RETRIES; attempt += 1) {
+    if (throttle) {
+      const slot = throttleWaitMs(now(), throttleNextAt);
+      throttleNextAt = slot.nextSlot;
+      if (slot.wait > 0) await sleep(slot.wait);
+    }
+    const response = await fetchImpl(url, {
+      headers: {
+        Authorization: `Token ${key}`,
+        Accept: "application/json",
+      },
+    });
+    if (response.status === 429 && attempt < HCP_MAX_RETRIES) {
+      await response.body?.cancel().catch(() => undefined);
+      const delay = rateLimitDelayMs(attempt + 1, response.headers.get("retry-after"), now(), random());
+      console.error(`Housecall Pro rate limited, retrying in ${delay}ms`);
+      await sleep(delay);
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Housecall Pro request failed (${response.status})`);
+    }
+    return response.json();
   }
-  return response.json();
+  throw new Error("Housecall Pro request failed (429)");
+}
+
+async function hcpGet(path: string, params: URLSearchParams): Promise<unknown> {
+  return fetchHcp(path, params);
 }
 
 async function streamResponse(response: Response, dest: string): Promise<"ok" | "too-big" | "empty"> {

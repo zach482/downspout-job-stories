@@ -185,7 +185,8 @@ describe("projects hub", () => {
 
   it("counts published staff-confirmed stories for every hub slug", () => {
     const services = listHubServices();
-    expect(services).toHaveLength(PROJECT_SERVICES.length);
+    expect(services.some((service) => service.slug === "christmas-light-takedown")).toBe(false);
+    expect(services).toHaveLength(PROJECT_SERVICES.filter((service) => service.slug !== "christmas-light-takedown").length);
     expect(services.find((service) => service.slug === "roof-wash")).toMatchObject({ label: "Roof Wash", count: 1 });
     expect(services.find((service) => service.slug === "gutter-guards")).toMatchObject({ label: "Gutter Guards", count: 1 });
     expect(services.find((service) => service.slug === "house-wash")?.count).toBe(0);
@@ -213,6 +214,7 @@ describe("projects hub", () => {
     expect(services.headers.get("access-control-allow-origin")).toBe("https://downspout-website-preview.onrender.com");
     const listed = (await services.json()) as { services: { slug: string; count: number }[] };
     expect(listed.services.find((service) => service.slug === "roof-wash")?.count).toBe(1);
+    expect(listed.services.some((service) => service.slug === "christmas-light-takedown")).toBe(false);
 
     const blocked = await getFeatured(new Request("https://jobs.example/api/public/featured", { headers: { origin: "https://evil.example" } }));
     expect(blocked.headers.get("access-control-allow-origin")).toBeNull();

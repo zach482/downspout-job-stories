@@ -1399,7 +1399,7 @@ export function listFeaturedProjects(options: {
 
 export function listHubServices(options?: { includeExamples?: boolean }): { slug: string; label: string; count: number }[] {
   const rows = hubRows({ includeExamples: options?.includeExamples });
-  return PROJECT_SERVICES.map((service) => ({
+  return PROJECT_SERVICES.filter((service) => service.slug !== "christmas-light-takedown").map((service) => ({
     slug: service.slug,
     label: service.label,
     count: rows.filter((row) => serviceMatches(labelsOf(row), service.slug)).length,

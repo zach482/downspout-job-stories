@@ -19,6 +19,7 @@ const CURSOR_KEY = "job_pin_cursor";
 const CURSOR_RESET_FLAG = "job_pin_cursor_reset_v2";
 const MAP_RULES_FLAG = "job_pin_map_rules_v3";
 const LIGHT_RULES_FLAG = "job_pin_light_rules_v4";
+const PASS_PROGRESS = "job_pin_light_rules_v4_progress";
 const HOUSE_MILES = 15;
 
 export const TAKEDOWN_SLUG = "christmas-light-takedown";
@@ -457,6 +458,63 @@ function stamp(value: string | null | undefined): number {
   return Number.isFinite(time) ? time : 0;
 }
 
+type PassProgress = { page: number; jobId: string; started: string };
+
+function readPassProgress(): PassProgress | null {
+  const raw = setting(PASS_PROGRESS);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PassProgress>;
+    const page = Number(parsed.page);
+    if (!Number.isFinite(page) || page < 1) return null;
+    return {
+      page: Math.floor(page),
+      jobId: typeof parsed.jobId === "string" ? parsed.jobId : "",
+      started: typeof parsed.started === "string" ? parsed.started : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePassProgress(progress: PassProgress): void {
+  putSetting(PASS_PROGRESS, JSON.stringify({ page: progress.page, jobId: progress.jobId, started: progress.started }));
+}
+
+function clearPassProgress(): void {
+  getDb().prepare(`DELETE FROM settings WHERE key = ?`).run(PASS_PROGRESS);
+}
+
+function cachedLines(jobId: string, updatedAt: string): string[] | null {
+  if (!jobId || !updatedAt) return null;
+  const row = getDb()
+    .prepare(`SELECT lines FROM hcp_line_cache WHERE hcp_job_id = ? AND updated_at = ?`)
+    .get(jobId, updatedAt) as { lines: string } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.lines) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeLines(jobId: string, updatedAt: string, lines: string[]): void {
+  if (!jobId || !updatedAt) return;
+  getDb()
+    .prepare(
+      `INSERT INTO hcp_line_cache (hcp_job_id, updated_at, lines) VALUES (?, ?, ?)
+       ON CONFLICT(hcp_job_id, updated_at) DO UPDATE SET lines = excluded.lines`,
+    )
+    .run(jobId, updatedAt, JSON.stringify(lines));
+}
+
+function needsLegacyReset(): boolean {
+  if (setting(CURSOR_RESET_FLAG) !== "1" || setting(MAP_RULES_FLAG) !== "1") return true;
+  const missing = getDb().prepare(`SELECT COUNT(*) AS c FROM job_pins WHERE lat IS NULL OR lng IS NULL`).get() as { c: number };
+  return missing.c > 0;
+}
+
 export type PinSyncResult = {
   seen: number;
   kept: number;
@@ -476,14 +534,16 @@ export async function syncJobPins(
 ): Promise<PinSyncResult> {
   const list = client.listPinJobs || client.listCompletedJobs;
   const fetcher = options?.fetcher || fetch;
-  if (shouldResetPinCursor()) {
-    putSetting(CURSOR_KEY, "");
-  }
+  const lightPass = setting(LIGHT_RULES_FLAG) !== "1";
+  if (needsLegacyReset()) putSetting(CURSOR_KEY, "");
   const cursor = setting(CURSOR_KEY);
   const cursorMs = stamp(cursor);
-  const full = !cursorMs;
-  const started = new Date().toISOString();
-  let page = 1;
+  const full = !cursorMs || lightPass;
+  const saved = lightPass ? readPassProgress() : null;
+  const passStarted = saved?.started || new Date().toISOString();
+  let page = saved?.page || 1;
+  let resumeJobId = saved?.jobId || "";
+  if (lightPass && !saved) writePassProgress({ page: 1, jobId: "", started: passStarted });
   let totalPages = 1;
   let pagesFetched = 0;
   let seen = 0;
@@ -493,43 +553,53 @@ export async function syncJobPins(
   let maxUpdated = cursor;
   let maxUpdatedMs = cursorMs;
   let stop = false;
+  let skipping = Boolean(resumeJobId);
   do {
     const batch = await list(page);
     pagesFetched += 1;
     totalPages = batch.totalPages || page;
     for (const job of batch.jobs) {
-      seen += 1;
       const updatedMs = stamp(job.updated_at);
-      if (cursorMs && updatedMs && updatedMs < cursorMs) {
-        stop = true;
-        continue;
-      }
       if (updatedMs > maxUpdatedMs && job.updated_at) {
         maxUpdatedMs = updatedMs;
         maxUpdated = job.updated_at;
       }
+      if (skipping) {
+        if (job.id === resumeJobId) skipping = false;
+        continue;
+      }
+      if (!lightPass && cursorMs && updatedMs && updatedMs < cursorMs) {
+        stop = true;
+        continue;
+      }
+      seen += 1;
       let lines: string[] = [];
       let draft = jobPinDraft(job);
       const needsLines =
         Boolean(client.getLineItems && job.id) &&
         ((!draft.ok && draft.reason === "no-service") || (draft.ok && draft.pin.service === "christmas-light-installation"));
       if (needsLines && client.getLineItems && job.id) {
-        lineLookups += 1;
-        lines = await client.getLineItems(job.id).catch(() => [] as string[]);
+        const cached = cachedLines(job.id, job.updated_at || "");
+        if (cached) {
+          lines = cached;
+        } else {
+          lineLookups += 1;
+          lines = await client.getLineItems(job.id);
+          storeLines(job.id, job.updated_at || "", lines);
+        }
         draft = jobPinDraft(job, lines);
       }
       if (!draft.ok) {
         if (job.id && draft.reason !== "no-town") deleteJobPinByHcpId(job.id);
         skipped += 1;
-        continue;
+      } else {
+        const wrote = await recordJobPin(job, lines, fetcher);
+        if (!wrote) skipped += 1;
+        else kept += 1;
       }
-      const saved = await recordJobPin(job, lines, fetcher);
-      if (!saved) {
-        skipped += 1;
-        continue;
-      }
-      kept += 1;
+      if (lightPass && job.id) writePassProgress({ page, jobId: job.id, started: passStarted });
     }
+    if (skipping) skipping = false;
     page += 1;
     if (stop || page > totalPages || page > MAX_PIN_PAGES) break;
     const delay = Number(process.env.HCP_PAGE_DELAY_MS || 120);
@@ -537,7 +607,7 @@ export async function syncJobPins(
   } while (page <= totalPages && page <= MAX_PIN_PAGES);
 
   if (full) {
-    getDb().prepare(`DELETE FROM job_pins WHERE updated_at < ?`).run(started);
+    getDb().prepare(`DELETE FROM job_pins WHERE updated_at < ?`).run(passStarted);
   }
   getDb().prepare(`DELETE FROM job_pins WHERE completed_month NOT LIKE '2026-%'`).run();
   revalidateStoredPinLocations();
@@ -546,14 +616,9 @@ export async function syncJobPins(
     putSetting(CURSOR_RESET_FLAG, "1");
     putSetting(MAP_RULES_FLAG, "1");
     putSetting(LIGHT_RULES_FLAG, "1");
+    clearPassProgress();
   }
   return { seen, kept, skipped, pages: pagesFetched, lineLookups, full };
-}
-
-function shouldResetPinCursor(): boolean {
-  if (setting(CURSOR_RESET_FLAG) !== "1" || setting(MAP_RULES_FLAG) !== "1" || setting(LIGHT_RULES_FLAG) !== "1") return true;
-  const missing = getDb().prepare(`SELECT COUNT(*) AS c FROM job_pins WHERE lat IS NULL OR lng IS NULL`).get() as { c: number };
-  return missing.c > 0;
 }
 
 /** Stored pins are jittered. One more than about 15 miles from its town is replaced with the town centroid. */
