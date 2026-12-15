@@ -20,6 +20,7 @@ import {
   findPhotoByHash,
   getJobRowByHcpId,
   mapHcpJob,
+  reresolveJob,
   storeLineItems,
   unpublishByHcpId,
   upsertMappedJob,
@@ -404,6 +405,7 @@ export async function ingestHcpJob(
     try {
       const names = (await options.lineItems()).map((name) => scrubText(name, customerSecrets(job))).filter(Boolean);
       if (names.length) storeLineItems(saved.id, names);
+      await reresolveJob(saved.id).catch(() => undefined);
     } catch (error) {
       console.error(`Skipped line items for ${job.id}: ${error instanceof Error ? error.message : "request failed"}`);
     }
