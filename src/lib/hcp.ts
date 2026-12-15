@@ -54,24 +54,58 @@ export type HcpClient = {
   downloadFile?: (url: string) => Promise<{ file: string; contentType: string; cleanup: () => void } | null>;
 };
 
-export function lineItemNames(data: unknown): string[] {
+function textField(row: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = row[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+function pushServiceText(into: string[], row: Record<string, unknown>): void {
+  const category = textField(row, ["category", "category_name", "service_category"]);
+  const name = textField(row, ["name", "title"]);
+  const description = textField(row, ["description"]);
+  const label = category && name && !name.toLowerCase().includes(category.toLowerCase()) ? `${category} - ${name}` : name;
+  if (label) into.push(label.slice(0, 200));
+  if (description && description.toLowerCase() !== name.toLowerCase() && description.toLowerCase() !== label.toLowerCase()) {
+    into.push(description.slice(0, 200));
+  }
+}
+
+function collectItems(data: unknown, into: string[]): void {
   const record = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
   const raw = Array.isArray(data)
     ? data
     : Array.isArray(record.line_items)
       ? record.line_items
-      : Array.isArray(record.data)
-        ? record.data
-        : [];
-  const names: string[] = [];
+      : Array.isArray(record.items)
+        ? record.items
+        : Array.isArray(record.data)
+          ? record.data
+          : Array.isArray(record.invoices)
+            ? record.invoices
+            : [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    const name = typeof row.name === "string" ? row.name.trim() : "";
-    const description = typeof row.description === "string" ? row.description.trim() : "";
-    if (name) names.push(name.slice(0, 160));
-    if (description && description.toLowerCase() !== name.toLowerCase()) names.push(description.slice(0, 160));
+    if (Array.isArray(row.items) || Array.isArray(row.line_items)) {
+      collectItems(row.items || row.line_items, into);
+      continue;
+    }
+    pushServiceText(into, row);
   }
+}
+
+export function lineItemNames(data: unknown): string[] {
+  const names: string[] = [];
+  collectItems(data, names);
+  return names.slice(0, 40);
+}
+
+export function invoiceItemNames(data: unknown): string[] {
+  const names: string[] = [];
+  collectItems(data, names);
   return names.slice(0, 40);
 }
 
@@ -222,7 +256,16 @@ export function liveHcpClient(): HcpClient {
     },
     async getLineItems(id: string) {
       const data = await hcpGet(`/jobs/${encodeURIComponent(id)}/line_items`, new URLSearchParams());
-      return lineItemNames(data);
+      const names = lineItemNames(data);
+      try {
+        const invoices = await hcpGet(`/jobs/${encodeURIComponent(id)}/invoices`, new URLSearchParams());
+        for (const name of invoiceItemNames(invoices)) {
+          if (!names.some((existing) => existing.toLowerCase() === name.toLowerCase())) names.push(name);
+        }
+      } catch {
+        // Line items already carry the service name. A missing invoice list should not drop the job.
+      }
+      return names.slice(0, 40);
     },
     download: downloadAttachment,
     downloadFile: downloadAttachmentFile,

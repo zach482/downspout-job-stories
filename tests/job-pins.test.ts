@@ -5,7 +5,9 @@ import zlib from "zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, dbFile, getDb } from "../src/lib/db";
 import type { HcpClient, HcpJob } from "../src/lib/hcp";
+import { invoiceItemNames, lineItemNames } from "../src/lib/hcp";
 import { centroidFromGeocode, isTakedownOnlyJob, jobPinDraft, jitterJob, listJobPins, listNearbyPins, publicPinId, recordJobPin, revalidateStoredPinLocations, syncJobPins } from "../src/lib/job-pins";
+import linesFixture from "./fixtures/light-takedown-lines.json";
 import { listMapPins } from "../src/lib/jobs";
 import { backfillPinPreviews } from "../src/lib/pin-previews";
 import { distanceFeet } from "../src/lib/privacy";
@@ -145,7 +147,7 @@ describe("2026 job pins", () => {
     global.fetch = original;
     expect(fetches.some((url) => url.includes("api.x.ai"))).toBe(false);
     expect(result.kept).toBe(4);
-    expect(lineLookups).toBe(2);
+    expect(lineLookups).toBe(3);
     const pins = listJobPins({ base: "https://jobs.example" });
     expect(pins).toHaveLength(4);
     expect(new Set(pins.map((pin) => pin.id)).size).toBe(4);
@@ -491,6 +493,7 @@ describe("2026 job pins", () => {
     getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor', '2026-12-01T00:00:00.000Z') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
     getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor_reset_v2', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
     getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_map_rules_v3', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_light_rules_v4', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
     const client: HcpClient = {
       listPinJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
       listCompletedJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
@@ -515,5 +518,132 @@ describe("2026 job pins", () => {
     expect(townByZip("02874")?.name).toBe("Saunderstown");
     expect(townByZip("01590")?.name).toBe("Sutton");
     expect(townByZip("01608")?.name).toBe("Worcester");
+  });
+
+  it("keeps Christmas Light Removal off the map and does not relabel it as installation", async () => {
+    const takedownLines = lineItemNames({
+      line_items: [
+        {
+          category: linesFixture.takedown.category,
+          name: linesFixture.takedown.name,
+          description: linesFixture.takedown.description,
+        },
+      ],
+    });
+    expect(takedownLines[0]).toBe(linesFixture.takedown.invoiceNames[0]);
+    expect(takedownLines).toContain(linesFixture.takedown.description);
+    const invoiceLines = invoiceItemNames({
+      invoices: [{ items: [{ name: linesFixture.takedown.invoiceNames[1], description: linesFixture.takedown.description }] }],
+    });
+    expect(invoiceLines).toContain("Christmas Light Removal");
+
+    const removal = jobPinDraft(
+      job({
+        id: "removal_march",
+        work_timestamps: { completed_at: "2026-03-11T15:00:00.000Z" },
+        job_fields: { job_type: { name: "Christmas Lights" } },
+        tags: ["Christmas Lights"],
+        description: "",
+      }),
+      takedownLines,
+    );
+    expect(removal.ok).toBe(false);
+    expect(isTakedownOnlyJob(job({ id: "removal_march", work_timestamps: { completed_at: "2026-03-11T15:00:00.000Z" } }), takedownLines)).toBe(true);
+
+    const installLines = lineItemNames({
+      line_items: [{ name: linesFixture.installation.name, description: linesFixture.installation.description }],
+    });
+    const november = jobPinDraft(
+      job({
+        id: "install_nov",
+        work_timestamps: { completed_at: "2026-11-20T15:00:00.000Z" },
+        job_fields: { job_type: { name: "Christmas Light Install" } },
+      }),
+      installLines,
+    );
+    expect(november.ok).toBe(true);
+    if (november.ok) expect(november.pin.service).toBe("christmas-light-installation");
+
+    const winterNameOnly = jobPinDraft(
+      job({
+        id: "lights_feb",
+        work_timestamps: { completed_at: "2026-02-02T15:00:00.000Z" },
+        job_fields: { job_type: { name: "Christmas Lights" } },
+        description: "",
+      }),
+    );
+    expect(winterNameOnly.ok).toBe(false);
+
+    const winterInstall = jobPinDraft(
+      job({
+        id: "install_feb",
+        work_timestamps: { completed_at: "2026-02-02T15:00:00.000Z" },
+        description: "",
+      }),
+      installLines,
+    );
+    expect(winterInstall.ok).toBe(true);
+    if (winterInstall.ok) expect(winterInstall.pin.service).toBe("christmas-light-installation");
+
+    const mixed = jobPinDraft(
+      job({
+        id: "mixed_jan",
+        work_timestamps: { completed_at: "2026-01-15T15:00:00.000Z" },
+        description: "",
+      }),
+      [...takedownLines, "Gutter Cleaning"],
+    );
+    expect(mixed.ok).toBe(true);
+    if (mixed.ok) {
+      expect(mixed.pin.service).toBe("gutter-cleaning");
+      expect(mixed.services).not.toContain("christmas-light-installation");
+      expect(mixed.services).not.toContain("christmas-light-takedown");
+    }
+
+    for (const row of linesFixture.notLights) {
+      const draft = jobPinDraft(
+        job({
+          id: `not_lights_${row.name.slice(0, 12)}`,
+          work_timestamps: { completed_at: "2026-03-01T15:00:00.000Z" },
+          job_fields: { job_type: { name: row.name } },
+          description: row.description,
+        }),
+      );
+      if (draft.ok) expect(draft.pin.service).not.toBe("christmas-light-installation");
+    }
+
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor_reset_v2', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_map_rules_v3', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`DELETE FROM settings WHERE key = 'job_pin_light_rules_v4'`).run();
+    getDb().prepare(`DELETE FROM settings WHERE key = 'job_pin_cursor'`).run();
+    const looked: string[] = [];
+    const client: HcpClient = {
+      listPinJobs: async () => ({
+        jobs: [
+          job({
+            id: "sync_removal",
+            work_timestamps: { completed_at: "2026-01-20T15:00:00.000Z" },
+            updated_at: "2026-01-20T15:00:00.000Z",
+            job_fields: { job_type: { name: "Christmas Lights" } },
+            description: "",
+          }),
+        ],
+        page: 1,
+        totalPages: 1,
+      }),
+      listCompletedJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
+      getJob: async () => job({ id: "sync_removal" }),
+      getLineItems: async (id: string) => {
+        looked.push(id);
+        return takedownLines;
+      },
+      download: async () => null,
+    };
+    const result = await syncJobPins(client);
+    expect(result.full).toBe(true);
+    expect(looked).toContain("sync_removal");
+    expect(listJobPins().some((pin) => pin.service === "christmas-light-installation" && pin.town === "Warwick" && pin.month === "January 2026")).toBe(false);
+    const flag = getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_light_rules_v4'`).get() as { value: string };
+    expect(flag.value).toBe("1");
   });
 });

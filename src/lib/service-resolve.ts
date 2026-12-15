@@ -39,8 +39,8 @@ const RULES: Rule[] = [
   { slug: "gutter-guards", pattern: /\b(gutter\s*guards?|leaf\s*guards?|leaf\s*filter|gutter\s*guard\s*install)\b/i },
   { slug: "gutter-cleaning", pattern: /\b(gutter\s*clean(?:ing)?|gutter\s*flush|clean(?:ed|ing)?(?:\s+\w+){0,4}\s+gutters?|flush(?:ed|ing)?(?:\s+\w+){0,4}\s+gutters?)\b/i },
   { slug: "gutter-installation", pattern: /\b(gutter\s*install(?:ation)?|seamless\s*gutters?)\b/i },
-  { slug: "christmas-light-takedown", pattern: /\b(light\s*takedown|christmas\s*light\s*takedown|remove\s+lights|light\s*removal|takedown)\b/i },
-  { slug: "christmas-light-installation", pattern: /\b(c9|holiday\s*light|christmas\s*light|xmas\s*light|holiday\s*lighting|\blights\b)\b/i },
+  { slug: "christmas-light-takedown", pattern: /$^/ },
+  { slug: "christmas-light-installation", pattern: /$^/ },
   { slug: "window-cleaning", pattern: /\b(window\s*clean(?:ing)?|window\s*wash(?:ing)?|clean(?:ed|ing)?(?:\s+\w+){0,3}\s+windows?|wash(?:ed|ing)?(?:\s+\w+){0,3}\s+windows?)\b/i },
   { slug: "paver-sealing", pattern: /\b(paver\s*seal|seal(?:ing)?\s+pavers?|sand\s+and\s+seal)\b/i },
   { slug: "paver-cleaning", pattern: /\b(paver\s*clean(?:ing)?|clean(?:ed|ing)?(?:\s+\w+){0,3}\s+pavers?|\bpavers?\b)/i },
@@ -79,6 +79,52 @@ function scrubNonServices(value: string): string {
   return value.replace(NON_SERVICE, " ").replace(/\s+/g, " ").trim();
 }
 
+const LIGHTS_CONTEXT = /\b(christmas|xmas|holiday|lights?|lighting)\b/i;
+const TAKEDOWN_WORD = /\b(take[\s-]*downs?|remov(?:e|ed|al|ing)|pull[\s-]*down|storage)\b/i;
+const INSTALL_WORD = /\b(?<!un)(install(?:ation|ing|ed)?|set[\s-]*up|hung|hanging|put[\s-]*up)\b/i;
+
+export type LightWork = "takedown" | "installation" | "none";
+
+/** One field. Takedown wins only when that same text is not an install. */
+export function lightWorkFromText(value: string): LightWork {
+  const text = scrubNonServices(value || "");
+  if (!text || !LIGHTS_CONTEXT.test(text)) return "none";
+  const takedown = TAKEDOWN_WORD.test(text);
+  const install = INSTALL_WORD.test(text);
+  if (takedown && !install) return "takedown";
+  return "installation";
+}
+
+export function textHasInstallWording(value: string): boolean {
+  const text = scrubNonServices(value || "");
+  return Boolean(text && LIGHTS_CONTEXT.test(text) && INSTALL_WORD.test(text));
+}
+
+/**
+ * Takedown if any signal says so. Otherwise installation.
+ * Jan 1–Apr 30 with no install wording is takedown only when the caller says the job is lights-only.
+ */
+export function lightSignals(texts: string[]): { takedown: boolean; installation: boolean; installWording: boolean } {
+  let takedown = false;
+  let installation = false;
+  let installWording = false;
+  for (const text of texts) {
+    if (textHasInstallWording(text)) installWording = true;
+    const role = lightWorkFromText(text);
+    if (role === "takedown") takedown = true;
+    if (role === "installation") installation = true;
+  }
+  return { takedown, installation, installWording };
+}
+
+/** True for Jan 1 through Apr 30 in America/New_York. */
+export function isLightTakedownSeason(iso: string | null | undefined): boolean {
+  const time = Date.parse(iso || "");
+  if (!Number.isFinite(time)) return false;
+  const month = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "numeric" }).format(new Date(time)));
+  return month >= 1 && month <= 4;
+}
+
 type Hit = { slug: HubSlug | null; genericWash: boolean; commercial: boolean };
 
 /** The single best service in one piece of text. Equipment phrases are removed first. */
@@ -88,6 +134,12 @@ function bestService(value: string): Hit {
   let commercial = false;
   let genericWash = false;
   for (const rule of RULES) {
+    if (rule.slug === "christmas-light-takedown" || rule.slug === "christmas-light-installation") {
+      const role = lightWorkFromText(text);
+      const slug = role === "takedown" ? "christmas-light-takedown" : role === "installation" ? "christmas-light-installation" : null;
+      if (slug !== rule.slug) continue;
+      return { slug, genericWash, commercial };
+    }
     if (!rule.pattern.test(text)) continue;
     if (rule.slug === "commercial") {
       commercial = true;

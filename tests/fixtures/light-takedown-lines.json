@@ -1,0 +1,38 @@
+{
+  "source": "Downspout HCP price book, Current Inventory. Counts are invoice lines from the last 18 months, rolled up by item. No customer, address, or job id.",
+  "takedown": {
+    "jobsLast18Months": 105,
+    "lastSold": "2026-03-11",
+    "category": "Christmas Light Take Down and Storage",
+    "name": "Christmas Light Removal",
+    "invoiceNames": [
+      "Christmas Light Take Down and Storage - Christmas Light Removal",
+      "Christmas Light Removal"
+    ],
+    "description": "We safely and securely take down and uninstall all Christmas lights for Winter storage."
+  },
+  "installation": {
+    "name": "Christmas Lights",
+    "invoiceNames": [
+      "Christmas Lights",
+      "Christmas lights - Christmas Lights",
+      "Christmas Lights - Trees",
+      "Christmas Lights - pillar wrap"
+    ],
+    "description": "Make your holiday season effortless with our Christmas light installation service! We supply and store all lights, handling setup, take-down, and offering a 3-year agreement."
+  },
+  "notLights": [
+    {
+      "name": "Gutter Removal",
+      "description": "Our gutter removal service includes the careful dismantling and disposal of old or damaged gutters. We ensure no harm to your roof, fascia, or siding during removal. Perfect for upgrades or repairs, this service leaves your home clean and ready for new installation."
+    },
+    {
+      "name": "Takedown and Removal",
+      "description": "Careful takedown and removal of existing gutter systems. Service includes safe disassembly, removal of all gutter materials, and cleanup of debris from the work area."
+    },
+    {
+      "name": "White 5\" K Gutter - Includes Takedown and removal",
+      "description": "Our K Gutter installation provides your home with durable, efficient gutters designed to handle heavy rain and prevent water damage."
+    }
+  ]
+}

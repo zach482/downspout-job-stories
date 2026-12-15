@@ -4,7 +4,7 @@ import { appSecret } from "./constants";
 import { lineItemNames, parseCoord, type HcpClient, type HcpJob } from "./hcp";
 import { distanceFeet, round6 } from "./privacy";
 import { searchTextHouse, searchTextLocation } from "./visitor-geocode";
-import { resolveServiceRules, serviceLabel, type HubSlug } from "./service-resolve";
+import { isLightTakedownSeason, lightSignals, resolveServiceRules, serviceLabel, type HubSlug } from "./service-resolve";
 import { completedStatus, serviceMatches } from "./services";
 import { townByZip, townCenter } from "./towns";
 import { normalizeState, normalizeZip, slugify } from "./text";
@@ -18,6 +18,7 @@ const MAX_PIN_PAGES = 80;
 const CURSOR_KEY = "job_pin_cursor";
 const CURSOR_RESET_FLAG = "job_pin_cursor_reset_v2";
 const MAP_RULES_FLAG = "job_pin_map_rules_v3";
+const LIGHT_RULES_FLAG = "job_pin_light_rules_v4";
 const HOUSE_MILES = 15;
 
 export const TAKEDOWN_SLUG = "christmas-light-takedown";
@@ -112,15 +113,42 @@ export function mapTradeSlugs(slugs: string[]): HubSlug[] {
   return kept;
 }
 
-export function isTakedownOnlyJob(job: HcpJob, lineItems: string[] = []): boolean {
+export function serviceTexts(job: HcpJob, lineItems: string[] = []): string[] {
+  return [
+    job.job_fields?.job_type?.name || "",
+    ...(job.tags || []).filter((tag) => tag.trim().toLowerCase() !== "5 star review"),
+    ...embeddedLines(job),
+    ...lineItems,
+    job.description || "",
+  ].filter((text) => text.trim());
+}
+
+/**
+ * Public services for a map pin. Takedown is never shown as installation.
+ * A lights-only job with no install wording in Jan–Apr is takedown-only.
+ */
+export function servicesForMap(job: HcpJob, lineItems: string[] = []): HubSlug[] {
+  const texts = serviceTexts(job, lineItems);
   const resolved = resolveServiceRules({
     jobType: job.job_fields?.job_type?.name || "",
     tags: (job.tags || []).filter((tag) => tag.trim().toLowerCase() !== "5 star review"),
     lineItems: [...embeddedLines(job), ...lineItems],
     summary: job.description || "",
   });
-  const trades = resolved.slugs.filter((slug) => TRADE.has(slug));
-  return trades.length > 0 && mapTradeSlugs(trades).length === 0;
+  let services = mapTradeSlugs(resolved.slugs);
+  const lights = lightSignals(texts);
+  const other = services.filter((slug) => slug !== "christmas-light-installation");
+  if (lights.takedown) return other;
+  const lightsOnly = services.length > 0 && other.length === 0 && services.every((slug) => slug === "christmas-light-installation");
+  if (lightsOnly && !lights.installWording && isLightTakedownSeason(pinWhen(job))) return [];
+  return services;
+}
+
+export function isTakedownOnlyJob(job: HcpJob, lineItems: string[] = []): boolean {
+  const texts = serviceTexts(job, lineItems);
+  const lights = lightSignals(texts);
+  if (!lights.takedown && !lights.installation) return false;
+  return servicesForMap(job, lineItems).length === 0;
 }
 
 /**
@@ -140,13 +168,7 @@ export function jobPinDraft(job: HcpJob, lineItems: string[] = []): PinDraft {
   const town = (job.address?.city || "").trim() || fromZip?.name || "";
   const state = normalizeState(job.address?.state || fromZip?.state);
   if (!town) return { ok: false, reason: "no-town" };
-  const resolved = resolveServiceRules({
-    jobType: job.job_fields?.job_type?.name || "",
-    tags: (job.tags || []).filter((tag) => tag.trim().toLowerCase() !== "5 star review"),
-    lineItems: [...embeddedLines(job), ...lineItems],
-    summary: job.description || "",
-  });
-  const services = mapTradeSlugs(resolved.slugs);
+  const services = servicesForMap(job, lineItems);
   const service = services[0];
   if (!service) return { ok: false, reason: "no-service" };
   const lat = parseCoord(job.address?.latitude ?? job.address?.lat ?? job.latitude);
@@ -488,7 +510,10 @@ export async function syncJobPins(
       }
       let lines: string[] = [];
       let draft = jobPinDraft(job);
-      if (!draft.ok && draft.reason === "no-service" && client.getLineItems && job.id) {
+      const needsLines =
+        Boolean(client.getLineItems && job.id) &&
+        ((!draft.ok && draft.reason === "no-service") || (draft.ok && draft.pin.service === "christmas-light-installation"));
+      if (needsLines && client.getLineItems && job.id) {
         lineLookups += 1;
         lines = await client.getLineItems(job.id).catch(() => [] as string[]);
         draft = jobPinDraft(job, lines);
@@ -520,12 +545,13 @@ export async function syncJobPins(
   if (full) {
     putSetting(CURSOR_RESET_FLAG, "1");
     putSetting(MAP_RULES_FLAG, "1");
+    putSetting(LIGHT_RULES_FLAG, "1");
   }
   return { seen, kept, skipped, pages: pagesFetched, lineLookups, full };
 }
 
 function shouldResetPinCursor(): boolean {
-  if (setting(CURSOR_RESET_FLAG) !== "1" || setting(MAP_RULES_FLAG) !== "1") return true;
+  if (setting(CURSOR_RESET_FLAG) !== "1" || setting(MAP_RULES_FLAG) !== "1" || setting(LIGHT_RULES_FLAG) !== "1") return true;
   const missing = getDb().prepare(`SELECT COUNT(*) AS c FROM job_pins WHERE lat IS NULL OR lng IS NULL`).get() as { c: number };
   return missing.c > 0;
 }
