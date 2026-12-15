@@ -141,17 +141,41 @@ export function jobPinDraft(job: HcpJob, lineItems: string[] = []): PinDraft {
   };
 }
 
-/** Deterministic offset of 0.15–0.3 miles. The seed is an HMAC of the job id, not the address. */
-export function jitterJob(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
-  const mac = crypto.createHmac("sha256", salt).update(`job-pin:${jobId}`).digest();
+const METERS_TO_FEET = 3.280839895013123;
+
+function hmacOffset(seed: string, minFeet: number, maxFeet: number, salt: string): { angle: number; feet: number } {
+  const mac = crypto.createHmac("sha256", salt).update(seed).digest();
   const angle = (mac.readUInt32BE(0) / 0xffffffff) * Math.PI * 2;
   const spread = mac.readUInt32BE(4) / 0xffffffff;
-  const feet = (MIN_MILES + spread * (MAX_MILES - MIN_MILES)) * FEET_PER_MILE;
+  return { angle, feet: minFeet + spread * (maxFeet - minFeet) };
+}
+
+function shift(lat: number, lng: number, angle: number, feet: number, direction: 1 | -1): { lat: number; lng: number } {
   const dLat = (feet * Math.cos(angle)) / FEET_PER_DEG_LAT;
-  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const nextLat = direction === 1 ? lat : lat + direction * dLat;
+  const cosLat = Math.cos((nextLat * Math.PI) / 180);
   const feetPerDegLng = FEET_PER_DEG_LAT * Math.max(0.2, Math.abs(cosLat));
   const dLng = (feet * Math.sin(angle)) / feetPerDegLng;
-  return { lat: round6(lat + dLat), lng: round6(lng + dLng) };
+  return { lat: lat + direction * dLat, lng: lng + direction * dLng };
+}
+
+/** Deterministic offset of 0.15–0.3 miles. The seed is an HMAC of the job id, not the address. */
+export function jitterJob(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
+  const { angle, feet } = hmacOffset(`job-pin:${jobId}`, MIN_MILES * FEET_PER_MILE, MAX_MILES * FEET_PER_MILE, salt);
+  const moved = shift(lat, lng, angle, feet, 1);
+  return { lat: round6(moved.lat), lng: round6(moved.lng) };
+}
+
+/** A second offset, 150–300 m, so the website can plot the same jobs without reusing jobPins. */
+export function jitterNearby(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
+  const { angle, feet } = hmacOffset(`nearby-pin:${jobId}`, 150 * METERS_TO_FEET, 300 * METERS_TO_FEET, salt);
+  const moved = shift(lat, lng, angle, feet, 1);
+  return { lat: round6(moved.lat), lng: round6(moved.lng) };
+}
+
+function homeFromJobPin(jobId: string, lat: number, lng: number, salt = appSecret("PIN_SALT")): { lat: number; lng: number } {
+  const { angle, feet } = hmacOffset(`job-pin:${jobId}`, MIN_MILES * FEET_PER_MILE, MAX_MILES * FEET_PER_MILE, salt);
+  return shift(lat, lng, angle, feet, -1);
 }
 
 export function bundledCentroid(town: string, state: string, zip: string): { lat: number; lng: number } | null {
@@ -437,8 +461,33 @@ export async function syncJobPins(
   return { seen, kept, skipped, pages: pagesFetched, lineLookups, full };
 }
 
+export type NearbyPin = {
+  lat: number;
+  lng: number;
+  services: string[];
+  year: number;
+};
+
 export function publicPinId(pinKey: string): string {
   return pinKey.slice(0, 16);
+}
+
+function serviceLabels(raw: string, fallback: string): string[] {
+  let slugs: string[] = [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) slugs = parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    slugs = [];
+  }
+  if (!slugs.length && fallback) slugs = [fallback];
+  const labels: string[] = [];
+  for (const slug of slugs) {
+    if (!TRADE.has(slug)) continue;
+    const label = serviceLabel(slug);
+    if (!labels.includes(label)) labels.push(label);
+  }
+  return labels;
 }
 
 type PinListRow = {
@@ -491,5 +540,41 @@ export function listJobPins(options?: { base?: string; town?: string; service?: 
     });
   }
   pins.sort((a, b) => a.town.localeCompare(b.town) || a.id.localeCompare(b.id));
+  return pins;
+}
+
+export function listNearbyPins(options?: { town?: string; service?: string }): NearbyPin[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT hcp_job_id, lat, lng, town, town_slug, service, services, completed_month
+       FROM job_pins
+       WHERE completed_month LIKE '2026-%' AND lat IS NOT NULL AND lng IS NOT NULL AND hcp_job_id != ''`,
+    )
+    .all() as {
+      hcp_job_id: string;
+      lat: number;
+      lng: number;
+      town: string;
+      town_slug: string;
+      service: string;
+      services: string;
+      completed_month: string;
+    }[];
+  const needle = options?.town?.trim().toLowerCase() || "";
+  const pins: NearbyPin[] = [];
+  for (const row of rows) {
+    if (needle) {
+      const slug = slugify(needle);
+      if (row.town_slug !== slug && row.town.toLowerCase() !== needle && row.town_slug !== needle) continue;
+    }
+    const labels = serviceLabels(row.services, row.service);
+    if (!labels.length) continue;
+    if (options?.service && !serviceMatches(labels, options.service)) continue;
+    const year = Number(row.completed_month.slice(0, 4));
+    const home = homeFromJobPin(row.hcp_job_id, row.lat, row.lng);
+    const point = jitterNearby(row.hcp_job_id, home.lat, home.lng);
+    pins.push({ lat: point.lat, lng: point.lng, services: labels, year });
+  }
+  pins.sort((a, b) => a.lat - b.lat || a.lng - b.lng);
   return pins;
 }

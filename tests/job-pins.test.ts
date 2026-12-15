@@ -5,7 +5,7 @@ import zlib from "zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, dbFile, getDb } from "../src/lib/db";
 import type { HcpClient, HcpJob } from "../src/lib/hcp";
-import { centroidFromGeocode, jobPinDraft, jitterJob, listJobPins, publicPinId, recordJobPin, syncJobPins } from "../src/lib/job-pins";
+import { centroidFromGeocode, jobPinDraft, jitterJob, listJobPins, listNearbyPins, publicPinId, recordJobPin, syncJobPins } from "../src/lib/job-pins";
 import { listMapPins } from "../src/lib/jobs";
 import { distanceFeet } from "../src/lib/privacy";
 import { syncJobLimit } from "../src/lib/sync";
@@ -156,6 +156,26 @@ describe("2026 job pins", () => {
       expect(payload).not.toContain(secret);
     }
     expect(payload).not.toContain(String(HOUSE.lat));
+    const nearby = listNearbyPins();
+    expect(nearby).toHaveLength(pins.length);
+    const jobPoints = new Set(pins.map((pin) => `${pin.lat},${pin.lng}`));
+    for (const pin of nearby) {
+      expect(Object.keys(pin).sort()).toEqual(["lat", "lng", "services", "year"]);
+      expect(pin.year).toBe(2026);
+      expect(pin.services.length).toBeGreaterThan(0);
+      expect(pin.services.every((label) => typeof label === "string")).toBe(true);
+      const feet = distanceFeet(HOUSE, pin);
+      expect(feet).toBeGreaterThan(150 * 3.280839895 - 25);
+      expect(feet).toBeLessThan(300 * 3.280839895 + 25);
+      expect(jobPoints.has(`${pin.lat},${pin.lng}`)).toBe(false);
+    }
+    const nearbyJson = JSON.stringify(nearby);
+    for (const secret of [STREET, EMAIL, PHONE, NAME, "pin_lights", "pin_gutter_a"]) {
+      expect(nearbyJson).not.toContain(secret);
+    }
+    for (const key of ["id", "town", "street", "address", "email", "phone", "name", "customer", "zip", "hcp", "slug"]) {
+      expect(nearbyJson).not.toContain(`"${key}"`);
+    }
     getDb().pragma("wal_checkpoint(TRUNCATE)");
     const raw = fs.readFileSync(dbFile());
     for (const secret of [STREET, EMAIL, PHONE, NAME]) {
@@ -200,9 +220,14 @@ describe("2026 job pins", () => {
     }
     const body = listMapPins({ base: "https://jobs.example" });
     const json = JSON.stringify(body.jobPins);
+    const nearbyJson = JSON.stringify(body.nearbyPins);
     const raw = Buffer.byteLength(json);
+    const nearbyRaw = Buffer.byteLength(nearbyJson);
     const gzipped = zlib.gzipSync(json).length;
-    console.log(`jobPins count=${body.jobPins.length} raw=${raw} gzip=${gzipped} perPin=${Math.round(raw / body.jobPins.length)}`);
+    const nearbyGzip = zlib.gzipSync(nearbyJson).length;
+    console.log(
+      `jobPins count=${body.jobPins.length} raw=${raw} gzip=${gzipped} nearby count=${body.nearbyPins.length} nearbyRaw=${nearbyRaw} nearbyGzip=${nearbyGzip}`,
+    );
     expect(body.jobPins.length).toBeGreaterThan(40);
     expect(gzipped).toBeLessThan(raw);
     expect(json).not.toContain(STREET);
