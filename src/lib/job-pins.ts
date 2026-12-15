@@ -2,7 +2,8 @@ import crypto from "crypto";
 import { getDb } from "./db";
 import { appSecret } from "./constants";
 import { lineItemNames, parseCoord, type HcpClient, type HcpJob } from "./hcp";
-import { round6 } from "./privacy";
+import { distanceFeet, round6 } from "./privacy";
+import { searchTextLocation } from "./visitor-geocode";
 import { resolveServiceRules, serviceLabel, type HubSlug } from "./service-resolve";
 import { completedStatus, serviceMatches } from "./services";
 import { townByZip, townCenter } from "./towns";
@@ -15,6 +16,8 @@ const FEET_PER_MILE = 5280;
 const FEET_PER_DEG_LAT = 364488;
 const MAX_PIN_PAGES = 80;
 const CURSOR_KEY = "job_pin_cursor";
+const CURSOR_RESET_FLAG = "job_pin_cursor_reset_v2";
+const TOWN_CENTER_FEET = 100 * 3.280839895;
 
 const TRADE = new Set<string>([
   "roof-wash",
@@ -246,13 +249,8 @@ async function geocodeTown(
   zip: string,
   fetcher: typeof fetch,
 ): Promise<{ lat: number; lng: number } | null> {
-  const key = process.env.GOOGLE_PLACES_API_KEY?.trim();
-  if (!key) return null;
-  const address = [town, state, zip].filter(Boolean).join(", ");
-  const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&components=${encodeURIComponent("country:US")}&key=${encodeURIComponent(key)}`;
-  const response = await fetcher(url);
-  if (!response.ok) return null;
-  return centroidFromGeocode(await response.json());
+  const address = [town, state, zip, "USA"].filter(Boolean).join(", ");
+  return searchTextLocation(address, undefined, fetcher);
 }
 
 /** Bundled centroid, then one cached lookup per town. The query is town, state, and zip — never a street. */
@@ -296,16 +294,22 @@ async function geocodeHouse(
   const cached = getDb().prepare(`SELECT lat, lng FROM address_geocodes WHERE address_hash = ?`).get(hash) as
     | { lat: number; lng: number }
     | undefined;
-  if (cached) return cached;
+  if (cached && !isTownCenter(cached, town, state, zip)) return cached;
   if (!key) return null;
-  const address = [street, town, state, zip].filter(Boolean).join(", ");
-  const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&components=${encodeURIComponent("country:US")}&key=${encodeURIComponent(key)}`;
-  const response = await fetcher(url).catch(() => null);
-  if (!response?.ok) return null;
-  const point = pointFromGeocode(await response.json());
-  if (!point) return null;
+  const address = [street, town, state, zip, "USA"].filter(Boolean).join(", ");
+  const point = await searchTextLocation(address, key, fetcher);
+  if (!point || isTownCenter(point, town, state, zip)) {
+    if (point) console.error("Google Places searchText returned the town center, not a house");
+    return null;
+  }
   getDb().prepare(`INSERT INTO address_geocodes (address_hash, lat, lng) VALUES (?, ?, ?) ON CONFLICT(address_hash) DO NOTHING`).run(hash, point.lat, point.lng);
   return point;
+}
+
+function isTownCenter(point: { lat: number; lng: number }, town: string, state: string, zip: string): boolean {
+  const center = bundledCentroid(town, state, zip);
+  if (!center) return false;
+  return distanceFeet(point, center) < TOWN_CENTER_FEET;
 }
 
 function writePin(pin: StoredPin): void {
@@ -348,9 +352,10 @@ export async function recordJobPin(job: HcpJob, lineItems: string[] = [], fetche
     if (job.id) deleteJobPinByHcpId(job.id);
     return false;
   }
+  const street = (job.address?.street || "").trim();
   let source = draft.source;
-  if (!source) source = await geocodeHouse(job, draft.pin.town, draft.pin.state, draft.pin.zip, fetcher);
-  if (!source) {
+  if (!source && street) source = await geocodeHouse(job, draft.pin.town, draft.pin.state, draft.pin.zip, fetcher);
+  if (!source && !street) {
     source = bundledCentroid(draft.pin.town, draft.pin.state, draft.pin.zip) || (await centroidFor(draft.pin.town, draft.pin.state, draft.pin.zip, fetcher));
   }
   if (!source) return false;
@@ -399,6 +404,9 @@ export async function syncJobPins(
 ): Promise<PinSyncResult> {
   const list = client.listPinJobs || client.listCompletedJobs;
   const fetcher = options?.fetcher || fetch;
+  if (shouldResetPinCursor()) {
+    putSetting(CURSOR_KEY, "");
+  }
   const cursor = setting(CURSOR_KEY);
   const cursorMs = stamp(cursor);
   const full = !cursorMs;
@@ -458,7 +466,14 @@ export async function syncJobPins(
   }
   getDb().prepare(`DELETE FROM job_pins WHERE completed_month NOT LIKE '2026-%'`).run();
   if (maxUpdated) putSetting(CURSOR_KEY, maxUpdated);
+  if (full) putSetting(CURSOR_RESET_FLAG, "1");
   return { seen, kept, skipped, pages: pagesFetched, lineLookups, full };
+}
+
+function shouldResetPinCursor(): boolean {
+  if (setting(CURSOR_RESET_FLAG) !== "1") return true;
+  const missing = getDb().prepare(`SELECT COUNT(*) AS c FROM job_pins WHERE lat IS NULL OR lng IS NULL`).get() as { c: number };
+  return missing.c > 0;
 }
 
 export type NearbyPin = {

@@ -30,6 +30,7 @@ import { backfillPinPreviews } from "./pin-previews";
 import { downscaleForVision } from "./composites";
 import { classifyAndPair, rebuildComposites, selectStoryPhotos } from "./pairing";
 import { classifyJobPhotos, estimateVisionCostUsd, visionModel } from "./vision";
+import { visionCallAllowed } from "./vision-budget";
 import {
   MAX_DOWNLOAD_BYTES,
   MAX_PHOTOS_PER_JOB,
@@ -247,6 +248,7 @@ async function saveVisionKeepers(
     }
     if (!candidates.length) return 0;
     const estimate = estimateVisionCostUsd(candidates.length);
+    if (!visionCallAllowed(estimate)) return 0;
     console.log(`vision job ${jobId} photos=${candidates.length} model=${visionModel()} estimate=$${estimate.toFixed(4)}`);
     const visionInputs: Buffer[] = [];
     for (const item of candidates) visionInputs.push(await downscaleForVision(item.buffer));

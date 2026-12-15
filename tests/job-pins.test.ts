@@ -232,5 +232,94 @@ describe("2026 job pins", () => {
     expect(gzipped).toBeLessThan(raw);
     expect(json).not.toContain(STREET);
     expect(body.jobPins.every((pin) => pin.id === publicPinId(pin.id + "0000000000000000").slice(0, 16) || pin.id.length === 16)).toBe(true);
+    expect(body.nearbyPins).toHaveLength(body.jobPins.length);
+  });
+
+  it("rescans every completed job once when the location cursor was never reset", async () => {
+    expect(syncJobLimit()).toBe(1);
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor', '2099-01-01T00:00:00.000Z') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`DELETE FROM settings WHERE key = 'job_pin_cursor_reset_v2'`).run();
+    const pages: number[] = [];
+    const older = (id: string, updated: string): HcpJob =>
+      job({
+        id,
+        updated_at: updated,
+        work_timestamps: { completed_at: "2026-03-01T15:00:00.000Z" },
+        job_fields: { job_type: { name: "Window Cleaning" } },
+      });
+    const client: HcpClient = {
+      listCompletedJobs: async () => {
+        throw new Error("story listing is not the pin scan");
+      },
+      listPinJobs: async (page) => {
+        pages.push(page);
+        const item = older(`rescan_${page}`, `2026-02-0${page}T00:00:00.000Z`);
+        return { jobs: [item], page, totalPages: 3 };
+      },
+      getJob: async () => older("unused", "2026-01-01T00:00:00.000Z"),
+      download: async () => null,
+    };
+    const result = await syncJobPins(client);
+    expect(result.full).toBe(true);
+    expect(pages).toEqual([1, 2, 3]);
+    expect(listJobPins({ service: "window-cleaning" }).length).toBeGreaterThanOrEqual(3);
+    const flag = getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_cursor_reset_v2'`).get() as { value: string };
+    expect(flag.value).toBe("1");
+  });
+
+  it("jitters a geocoded house, and ignores a result that is only the town center", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "places-test-key";
+    const house = { lat: 41.73, lng: -71.48 };
+    const calls: { url: string; fieldMask?: string }[] = [];
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      calls.push({ url: String(url), fieldMask: headers?.["X-Goog-FieldMask"] });
+      return new Response(JSON.stringify({ places: [{ location: { latitude: house.lat, longitude: house.lng } }] }), { status: 200 });
+    }) as typeof fetch;
+    const placed = await recordJobPin(
+      job({
+        id: "house_geocode",
+        address: { street: STREET, city: "Warwick", state: "RI", zip: "02889" },
+        job_fields: { job_type: { name: "Gutter Clean" } },
+      }),
+      [],
+      fetcher,
+    );
+    delete process.env.GOOGLE_PLACES_API_KEY;
+    expect(placed).toBe(true);
+    expect(calls[0].url).toBe("https://places.googleapis.com/v1/places:searchText");
+    expect(calls[0].fieldMask).toBe("places.location");
+    const pin = listJobPins().find((item) => item.service === "gutter-cleaning" && item.town === "Warwick");
+    const saved = getDb().prepare(`SELECT lat, lng FROM job_pins WHERE hcp_job_id = 'house_geocode'`).get() as { lat: number; lng: number };
+    const center = { lat: 41.7001, lng: -71.4162 };
+    expect(distanceFeet(saved, house)).toBeGreaterThan(0.15 * 5280 - 40);
+    expect(distanceFeet(saved, house)).toBeLessThan(0.3 * 5280 + 40);
+    expect(distanceFeet(saved, center)).toBeGreaterThan(5280);
+    expect(pin).toBeTruthy();
+
+    process.env.GOOGLE_PLACES_API_KEY = "places-test-key";
+    const townFetcher = (async () =>
+      new Response(JSON.stringify({ places: [{ location: { latitude: center.lat, longitude: center.lng } }] }), { status: 200 })) as typeof fetch;
+    const errors: string[] = [];
+    const errorSpy = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    };
+    const rejected = await recordJobPin(
+      job({
+        id: "town_center_geocode",
+        address: { street: "1 Main Street", city: "Warwick", state: "RI", zip: "02889" },
+        job_fields: { job_type: { name: "Roof Wash" } },
+      }),
+      [],
+      townFetcher,
+    );
+    console.error = errorSpy;
+    delete process.env.GOOGLE_PLACES_API_KEY;
+    expect(rejected).toBe(false);
+    expect(getDb().prepare(`SELECT pin_key FROM job_pins WHERE hcp_job_id = 'town_center_geocode'`).get()).toBeUndefined();
+    expect(errors.join(" ")).toContain("town center");
+    expect(errors.join(" ")).not.toContain("1 Main Street");
+    expect(errors.join(" ")).not.toContain("places-test-key");
   });
 });

@@ -1,4 +1,6 @@
 import { PROJECT_SERVICES } from "./services";
+import { estimateVisionCostUsd } from "./vision";
+import { chargeVisionUsd, visionCallAllowed } from "./vision-budget";
 
 /** Hub slugs a public story is allowed to use. */
 export const HUB_SLUGS = [
@@ -195,6 +197,8 @@ export async function guessServiceWithGrok(input: {
 }): Promise<ServiceGuess | null> {
   const key = process.env.XAI_API_KEY?.trim();
   if (!key) return null;
+  const estimate = estimateVisionCostUsd(Math.min(4, input.images?.length || 0));
+  if (!visionCallAllowed(estimate)) return null;
   const model = process.env.XAI_VISION_MODEL?.trim() || process.env.XAI_MODEL?.trim() || "grok-4.7";
   const content: unknown[] = [
     {
@@ -220,6 +224,7 @@ export async function guessServiceWithGrok(input: {
     }),
   });
   if (!response.ok) return null;
+  chargeVisionUsd(estimate);
   const data = (await response.json()) as { choices?: { message?: { content?: string } }[] };
   return parseServiceGuess(data.choices?.[0]?.message?.content || "");
 }

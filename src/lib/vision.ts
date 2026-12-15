@@ -1,3 +1,5 @@
+import { chargeVisionUsd, visionCallAllowed } from "./vision-budget";
+
 export const DEFAULT_VISION_MODEL = "grok-4.7";
 export const VISION_ENDPOINT = "https://api.x.ai/v1/chat/completions";
 
@@ -215,9 +217,16 @@ export function liveVisionCaller(): VisionCaller {
 
 export async function classifyJobPhotos(images: Buffer[], caller: VisionCaller = liveVisionCaller()): Promise<JobVision | null> {
   if (!images.length) return null;
+  const estimate = estimateVisionCostUsd(images.length);
+  if (!visionCallAllowed(estimate)) return null;
   const model = visionModel();
   const result = await caller({ model, images });
   const parsed = parseJobVisionReply(result.content, images.length);
+  const cost =
+    result.promptTokens != null
+      ? estimateVisionCostUsd(images.length, result.promptTokens, result.completionTokens || 0)
+      : estimate;
+  chargeVisionUsd(cost);
   if (!parsed) return null;
   parsed.usage =
     result.promptTokens != null
