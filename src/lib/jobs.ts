@@ -5,7 +5,7 @@ import { getSettings } from "./settings";
 import { confirmedReviewsForJobs } from "./google-reviews";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
 import { matchKeysFromCustomer, publicAuthorInitials } from "./review-match";
-import { guessServiceWithGrok, resolveServiceRules, serviceLabel, titleFromServices, type HubSlug } from "./service-resolve";
+import { guessServiceWithGrok, resolveServiceRules, serviceLabel, slugHasEquipmentName, titleFromServices, type HubSlug } from "./service-resolve";
 import { PROJECT_SERVICES, completedStatus, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
 import { townByZip } from "./towns";
@@ -256,7 +256,7 @@ export function mapHcpJob(job: HcpJob): MappedJob | null {
   const zip = normalizeZip(job.address?.zip);
   const hcpJobType = job.job_fields?.job_type?.name?.trim() || null;
   const hcpTags = (job.tags || []).map((tag) => tag.trim()).filter(Boolean);
-  const resolved = resolveServiceRules([hcpJobType || "", ...hcpTags]);
+  const resolved = resolveServiceRules({ jobType: hcpJobType || "", tags: hcpTags });
   const serviceLabels = resolved.slugs.map(serviceLabel);
   const title = scrubText(titleFromServices(resolved.slugs, town), customerSecrets(job)).slice(0, 140) || titleFromServices(resolved.slugs, town);
   const description = scrubText(job.description || "", customerSecrets(job)).slice(0, 5000);
@@ -936,20 +936,29 @@ function lineItemsOf(raw: string | null | undefined): string[] {
 }
 
 export function lookupSlugRedirect(townSlug: string, slug: string): string | null {
-  const row = getDb()
-    .prepare(`SELECT target_slug FROM slug_redirects WHERE town_slug = ? AND slug = ?`)
-    .get(townSlug, slug) as { target_slug: string } | undefined;
-  return row?.target_slug || null;
+  let current = slug;
+  const seen = new Set<string>();
+  for (let hop = 0; hop < 4; hop += 1) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    const row = getDb()
+      .prepare(`SELECT target_slug FROM slug_redirects WHERE town_slug = ? AND slug = ?`)
+      .get(townSlug, current) as { target_slug: string } | undefined;
+    if (!row?.target_slug || row.target_slug === current) break;
+    current = row.target_slug;
+  }
+  return current === slug ? null : current;
 }
 
 function rememberSlugRedirect(townSlug: string, from: string, to: string): void {
   if (!from || !to || from === to) return;
-  getDb()
-    .prepare(
-      `INSERT INTO slug_redirects (town_slug, slug, target_slug) VALUES (?, ?, ?)
-       ON CONFLICT(town_slug, slug) DO UPDATE SET target_slug = excluded.target_slug`,
-    )
-    .run(townSlug, from, to);
+  const db = getDb();
+  db.prepare(`UPDATE slug_redirects SET target_slug = ? WHERE town_slug = ? AND target_slug = ? AND slug != ?`).run(to, townSlug, from, to);
+  db.prepare(`DELETE FROM slug_redirects WHERE town_slug = ? AND slug = ?`).run(townSlug, to);
+  db.prepare(
+    `INSERT INTO slug_redirects (town_slug, slug, target_slug) VALUES (?, ?, ?)
+     ON CONFLICT(town_slug, slug) DO UPDATE SET target_slug = excluded.target_slug`,
+  ).run(townSlug, from, to);
 }
 
 export async function reresolveJob(
@@ -959,14 +968,12 @@ export async function reresolveJob(
   const row = getDb().prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as (JobRow & { service_override?: number; line_items?: string }) | undefined;
   if (!row) return { updated: false, skipped: true };
   if (row.service_override) return { updated: false, skipped: true };
-  const parts = [
-    row.hcp_job_type || "",
-    ...tagsOf(row),
-    ...lineItemsOf(row.line_items),
-    row.summary || "",
-    row.description || "",
-  ];
-  let resolved = resolveServiceRules(parts);
+  let resolved = resolveServiceRules({
+    jobType: row.hcp_job_type || "",
+    tags: tagsOf(row),
+    lineItems: lineItemsOf(row.line_items),
+    summary: [row.summary, row.description].filter(Boolean).join("\n"),
+  });
   if (resolved.ambiguous && options?.grok !== false && process.env.XAI_API_KEY?.trim()) {
     let images = options?.images;
     if (!images) {
@@ -988,14 +995,18 @@ export async function reresolveJob(
       summary: row.summary || row.description || "",
       images,
     });
-    if (guess) resolved = { slugs: [guess.slug, ...resolved.slugs.filter((slug) => slug !== guess.slug)], ambiguous: false };
+    if (guess) {
+      const rest = resolved.slugs.filter((slug) => slug !== guess.slug && !(slug === "pressure-washing" && guess.slug !== "pressure-washing"));
+      resolved = { slugs: [guess.slug, ...rest], ambiguous: false };
+    }
   }
   const slugs = resolved.slugs;
   const title = titleFromServices(slugs, row.town).slice(0, 140);
   const labels = slugs.map((slug: HubSlug) => serviceLabel(slug));
   const now = new Date().toISOString();
   let slug = row.slug;
-  if (row.status !== "published") {
+  const rewriteSlug = row.status !== "published" || slugHasEquipmentName(row.slug);
+  if (rewriteSlug) {
     const next = uniqueSlug(slugify(title), row.id);
     if (next !== row.slug) {
       rememberSlugRedirect(row.town_slug, row.slug, next);

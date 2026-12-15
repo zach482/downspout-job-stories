@@ -73,10 +73,11 @@ export function mapServiceLabels(jobType: string | null | undefined, tags: strin
 }
 
 export function primaryService(labels: string[]): string {
-  const specific = labels.find((label) => SPECIFIC.has(label));
-  if (specific) return specific;
-  const core = labels.find((label) => label !== "Commercial" && label !== "Residential" && label !== "Christmas Lights");
-  return core || labels[0] || "Exterior service";
+  const lead = labels.find((label) => {
+    const key = label.trim().toLowerCase();
+    return key !== "commercial" && key !== "residential" && key !== "exterior service";
+  });
+  return lead || labels[0] || "Project";
 }
 
 export type JobTypeFilter = {

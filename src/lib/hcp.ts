@@ -65,9 +65,10 @@ export function lineItemNames(data: unknown): string[] {
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    const name = typeof row.name === "string" ? row.name : typeof row.description === "string" ? row.description : "";
-    const trimmed = name.trim();
-    if (trimmed) names.push(trimmed.slice(0, 160));
+    const name = typeof row.name === "string" ? row.name.trim() : "";
+    const description = typeof row.description === "string" ? row.description.trim() : "";
+    if (name) names.push(name.slice(0, 160));
+    if (description && description.toLowerCase() !== name.toLowerCase()) names.push(description.slice(0, 160));
   }
   return names.slice(0, 40);
 }
