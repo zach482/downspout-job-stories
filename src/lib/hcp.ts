@@ -45,6 +45,8 @@ export type HcpJob = {
 
 export type HcpClient = {
   listCompletedJobs: (page: number) => Promise<{ jobs: HcpJob[]; page: number; totalPages: number }>;
+  /** Completed jobs for the map. No attachment payload. */
+  listPinJobs?: (page: number) => Promise<{ jobs: HcpJob[]; page: number; totalPages: number }>;
   getJob: (id: string) => Promise<HcpJob>;
   getLineItems?: (id: string) => Promise<string[]>;
   download: (url: string) => Promise<{ body: Buffer; contentType: string } | null>;
@@ -193,6 +195,16 @@ export function liveHcpClient(): HcpClient {
       const params = new URLSearchParams();
       params.append("work_status[]", "completed");
       params.append("expand[]", "attachments");
+      params.set("page", String(page));
+      params.set("page_size", "100");
+      params.set("sort_by", "updated_at");
+      params.set("sort_direction", "desc");
+      const data = await hcpGet("/jobs", params);
+      return unwrapJobList(data);
+    },
+    async listPinJobs(page: number) {
+      const params = new URLSearchParams();
+      params.append("work_status[]", "completed");
       params.set("page", String(page));
       params.set("page_size", "100");
       params.set("sort_by", "updated_at");

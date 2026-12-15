@@ -5,6 +5,7 @@ import { getSettings } from "./settings";
 import { confirmedReviewsForJobs } from "./google-reviews";
 import { addressFingerprint, resolvePublicPin } from "./privacy";
 import { matchKeysFromCustomer, publicAuthorInitials } from "./review-match";
+import { listJobPinGroups, type JobPinGroup } from "./job-pins";
 import { guessServiceWithGrok, resolveServiceRules, serviceLabel, slugHasEquipmentName, titleFromServices, type HubSlug } from "./service-resolve";
 import { PROJECT_SERVICES, completedStatus, primaryService, serviceMatches, serviceSlug } from "./services";
 import { excerpt, locationLabel, looksLikeStreet, normalizeState, normalizeZip, scrubText, slugify } from "./text";
@@ -475,6 +476,7 @@ export function listPublicCards(options: {
 
 export function listMapPins(options: { base: string; town?: string; service?: string }): {
   pins: MapPin[];
+  jobPins: JobPinGroup[];
   towns: { slug: string; name: string }[];
   services: { slug: string; label: string }[];
   maxZoom: number;
@@ -530,15 +532,21 @@ export function listMapPins(options: { base: string; town?: string; service?: st
     });
   }
 
+  const jobPins = listJobPinGroups({ town: options.town, service: options.service });
   const towns = new Map<string, string>();
   const services = new Map<string, string>();
   for (const row of publishedRows()) {
     towns.set(row.town_slug, row.town);
     for (const label of labelsOf(row)) services.set(serviceSlug(label), label);
   }
+  for (const group of jobPins) {
+    towns.set(slugify(group.town), group.town);
+    for (const service of group.services) services.set(service.slug, service.label);
+  }
 
   return {
     pins,
+    jobPins,
     towns: [...towns.entries()]
       .map(([slug, name]) => ({ slug, name }))
       .sort((a, b) => a.name.localeCompare(b.name)),

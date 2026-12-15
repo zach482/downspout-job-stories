@@ -178,6 +178,26 @@ function migrate(db: Database.Database): void {
       target_slug TEXT NOT NULL,
       PRIMARY KEY (town_slug, slug)
     );
+
+    CREATE TABLE IF NOT EXISTS job_pins (
+      pin_key TEXT PRIMARY KEY,
+      completed_month TEXT NOT NULL,
+      town TEXT NOT NULL,
+      town_slug TEXT NOT NULL,
+      state TEXT NOT NULL,
+      zip TEXT NOT NULL DEFAULT '',
+      services TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_pins_town ON job_pins(state, town_slug);
+
+    CREATE TABLE IF NOT EXISTS town_geocodes (
+      town_slug TEXT NOT NULL,
+      state TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      PRIMARY KEY (town_slug, state)
+    );
   `);
   ensureColumn(db, "jobs", "pair_before_id", "TEXT");
   ensureColumn(db, "jobs", "pair_after_id", "TEXT");
