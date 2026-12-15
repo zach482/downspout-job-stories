@@ -646,4 +646,66 @@ describe("2026 job pins", () => {
     const flag = getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_light_rules_v4'`).get() as { value: string };
     expect(flag.value).toBe("1");
   });
+
+  it("resumes an interrupted light-rules pass and reuses cached line items", async () => {
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_cursor_reset_v2', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`INSERT INTO settings (key, value) VALUES ('job_pin_map_rules_v3', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+    getDb().prepare(`DELETE FROM settings WHERE key = 'job_pin_light_rules_v4'`).run();
+    getDb().prepare(`DELETE FROM settings WHERE key = 'job_pin_light_rules_v4_progress'`).run();
+    const lights = job({
+      id: "resume_lights",
+      updated_at: "2026-11-02T00:00:00.000Z",
+      work_timestamps: { completed_at: "2026-11-02T15:00:00.000Z" },
+      job_fields: { job_type: { name: "Christmas Light Install" } },
+      description: "",
+    });
+    const later = job({
+      id: "resume_window",
+      updated_at: "2026-10-02T00:00:00.000Z",
+      work_timestamps: { completed_at: "2026-10-02T15:00:00.000Z" },
+      job_fields: { job_type: { name: "Window Cleaning" } },
+    });
+    let failPage2 = true;
+    const pages: number[] = [];
+    const looked: string[] = [];
+    const client: HcpClient = {
+      listPinJobs: async (page) => {
+        pages.push(page);
+        if (page === 1) return { jobs: [lights], page: 1, totalPages: 2 };
+        if (failPage2) throw new Error("Housecall Pro request failed (429)");
+        return { jobs: [later], page: 2, totalPages: 2 };
+      },
+      listCompletedJobs: async () => ({ jobs: [], page: 1, totalPages: 1 }),
+      getJob: async () => lights,
+      getLineItems: async (id: string) => {
+        looked.push(id);
+        return ["Christmas Light Installation on the eaves"];
+      },
+      download: async () => null,
+    };
+    await expect(syncJobPins(client)).rejects.toThrow(/429/);
+    expect(getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_light_rules_v4'`).get()).toBeUndefined();
+    const progress = JSON.parse(
+      (getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_light_rules_v4_progress'`).get() as { value: string }).value,
+    ) as { page: number; jobId: string };
+    expect(progress).toMatchObject({ page: 1, jobId: "resume_lights" });
+    expect(looked).toEqual(["resume_lights"]);
+
+    failPage2 = false;
+    const resumed = await syncJobPins(client);
+    expect(resumed.full).toBe(true);
+    expect(pages).toEqual([1, 2, 1, 2]);
+    expect(looked).toEqual(["resume_lights"]);
+    expect((getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_light_rules_v4'`).get() as { value: string }).value).toBe("1");
+    expect(getDb().prepare(`SELECT value FROM settings WHERE key = 'job_pin_light_rules_v4_progress'`).get()).toBeUndefined();
+
+    getDb().prepare(`DELETE FROM settings WHERE key = 'job_pin_light_rules_v4'`).run();
+    const cached = await syncJobPins({
+      ...client,
+      listPinJobs: async () => ({ jobs: [lights], page: 1, totalPages: 1 }),
+    });
+    expect(cached.lineLookups).toBe(0);
+    expect(looked).toEqual(["resume_lights"]);
+    expect(listJobPins().some((pin) => pin.service === "christmas-light-installation")).toBe(true);
+  });
 });

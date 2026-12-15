@@ -204,6 +204,13 @@ function migrate(db: Database.Database): void {
       lat REAL NOT NULL,
       lng REAL NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS hcp_line_cache (
+      hcp_job_id TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      lines TEXT NOT NULL,
+      PRIMARY KEY (hcp_job_id, updated_at)
+    );
   `);
   ensureColumn(db, "job_pins", "lat", "REAL");
   ensureColumn(db, "job_pins", "lng", "REAL");
